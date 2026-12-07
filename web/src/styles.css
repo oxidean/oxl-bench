@@ -1,0 +1,89 @@
+@import "tailwindcss";
+@source "./App.tsrx";
+@source "./main.ts";
+@source "./components";
+@source "./components/**/*.tsrx";
+@source "./lib";
+@source "./index.html";
+@source "../node_modules/@octanejs/shadcn/src";
+@source "../node_modules/@octanejs/base-ui/src";
+@import "@octanejs/shadcn/theme.css";
+
+/* Brand tokens: consumed by Tailwind utilities (bg-primary, text-muted-foreground,
+   border-border, ...) and by the shadcn theme. No custom component CSS anywhere —
+   all styling is Tailwind utilities in markup. */
+@theme {
+  --color-background: #091117;
+  --color-foreground: #ecf5f2;
+  --color-card: #0e1a20;
+  --color-card-foreground: #ecf5f2;
+  --color-popover: #102127;
+  --color-muted: #142228;
+  --color-muted-foreground: #8ea19c;
+  --color-primary: #75e4b4;
+  --color-primary-foreground: #08221b;
+  --color-secondary: #19292d;
+  --color-secondary-foreground: #dbe6e2;
+  --color-accent: #18342d;
+  --color-accent-foreground: #a7f3d0;
+  --color-destructive: #fb7185;
+  --color-border: #23373c;
+  --color-input: #2c4145;
+  --color-ring: #5edca9;
+  --color-success: #71e0ab;
+  --color-warning: #eccf7c;
+  --color-running: #d4e88b;
+  --radius: 0.7rem;
+  --font-display: Georgia, "Times New Roman", serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+:root {
+  color-scheme: dark;
+  /* shadcn theme compatibility */
+  --background: #091117;
+  --foreground: #ecf5f2;
+  --card: #0e1a20;
+  --card-foreground: #ecf5f2;
+  --popover: #102127;
+  --popover-foreground: #ecf5f2;
+  --primary: #75e4b4;
+  --primary-foreground: #08221b;
+  --secondary: #19292d;
+  --secondary-foreground: #dbe6e2;
+  --muted: #142228;
+  --muted-foreground: #8ea19c;
+  --accent: #18342d;
+  --accent-foreground: #a7f3d0;
+  --destructive: #fb7185;
+  --border: #23373c;
+  --input: #2c4145;
+  --ring: #5edca9;
+  font-family: "Avenir Next", Avenir, "Segoe UI", sans-serif;
+}
+
+@layer base {
+  * { box-sizing: border-box; }
+  html { min-width: 320px; }
+  body { margin: 0; min-width: 320px; min-height: 100vh; background: var(--color-background); color: var(--color-foreground); font-size: 16px; line-height: 1.5; }
+  button, input { font: inherit; }
+  button { cursor: pointer; touch-action: manipulation; }
+  button:disabled { cursor: wait; }
+  ::selection { background: rgb(110 231 183 / 30%); }
+}
+
+@utility sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border-width: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}

@@ -1,0 +1,33 @@
+{
+  "name": "web",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsrx-tsc --noEmit -p tsconfig.json",
+    "doctor": "octane doctor",
+    "analyze": "octane analyze"
+  },
+  "dependencies": {
+    "@octanejs/base-ui": "0.2.1",
+    "@octanejs/lucide": "0.1.77",
+    "@octanejs/shadcn": "0.0.75",
+    "class-variance-authority": "0.7.1",
+    "cn": "0.2.6",
+    "@octanejs/vite-plugin": "0.7.6",
+    "octane": "0.31.0"
+  },
+  "devDependencies": {
+    "@octanejs/cli": "0.4.3",
+    "@tailwindcss/vite": "4.3.5",
+    "@tsrx/oxc": "0.24.0",
+    "@tsrx/prettier-plugin": "0.7.25",
+    "@tsrx/typescript-plugin": "0.7.25",
+    "prettier": "3.6.2",
+    "tailwindcss": "4.3.5",
+    "typescript": "5.9.3",
+    "vite": "8.0.16"
+  }
+}

@@ -1,0 +1,13 @@
+services:
+  floci:
+    image: floci/floci@sha256:8e4febf54c41f18b68d7970e81143fea68ed5f50c54688fae0f23a122587a7b5
+    ports:
+      - "127.0.0.1:4566:4566"
+    environment:
+      FLOCI_DEFAULT_REGION: us-east-1
+      FLOCI_STORAGE_MODE: persistent
+      FLOCI_STORAGE_PERSISTENT_PATH: /app/data
+      FLOCI_SERVICES_SNS_ENABLED: "true"
+      FLOCI_SERVICES_SQS_ENABLED: "true"
+    volumes:
+      - ./.local/floci-data:/app/data

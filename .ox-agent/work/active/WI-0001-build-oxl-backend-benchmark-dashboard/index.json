@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "id": "WI-0001",
+  "title": "Build Oxl backend benchmark dashboard",
+  "state": "discovering",
+  "profile": "normal",
+  "current_stage": "discovery",
+  "created_at": "2026-12-07T12:41:52Z",
+  "updated_at": "2026-12-07T12:41:56Z"
+}

@@ -1,0 +1,55 @@
+package main
+
+import "std/os"
+
+import "std/strconv"
+
+fn main() {
+    mode := "compute"
+    iterations := 1000000
+    if os.nargs() > 1 {
+        mode = os.args(1)
+    }
+    if os.nargs() > 2 {
+        [value, e] = strconv.atoi(os.args(2))
+        if e != nil {
+            println("iterations must be an integer")
+            exit(2)
+        }
+        iterations = value
+    }
+    if iterations < 1000 || iterations > 20000000 {
+        println("iterations must be in 1000..20000000")
+        exit(2)
+    }
+    checksum := 0
+    if mode == "memory" {
+        bytes := mkslice(byte, iterations)
+        i := 0
+        for i < iterations {
+            bytes[i] = (i * 31 + 7) % 251
+            checksum = (checksum + bytes[i]) % 2147483647
+            i = i + 1
+        }
+    } else {
+        // mixed integer chain incl. Newton isqrt: enough work per
+        // iteration that even small runs land inside /usr/bin/time's
+        // clock resolution
+        i := 0
+        for i < iterations {
+            n := i % 1000003
+            r := n
+            if r > 1 {
+                j := 0
+                for j < 24 {
+                    nr := (r + n / r) / 2
+                    if nr >= r { j = 24 } else { r = nr }
+                    j = j + 1
+                }
+            }
+            checksum = (checksum * 33 + r) % 2147483647
+            i = i + 1
+        }
+    }
+    println(itoa(checksum))
+}

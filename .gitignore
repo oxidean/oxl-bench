@@ -1,0 +1,8 @@
+# Generated dependencies, toolchain artifacts, and local emulator data
+node_modules/
+web/node_modules/
+web/dist/
+bin/
+data/
+.local/
+.DS_Store
