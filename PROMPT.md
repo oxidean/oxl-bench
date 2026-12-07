@@ -1,0 +1,104 @@
+# PROMPT.md — session state for fullstack-bench
+
+## What this project is
+
+Fullstack benchmark observatory: **oxl** backend + **Octane** (not React) SPA via Vite.
+Runs Oxl workloads in isolated processes, measures them, dispatches through Floci's
+AWS emulation (SNS → SQS → DynamoDB). Repo: `github.com/oxidean/oxl-fullstack-bench`
+(`main` = empty default branch, `init` = current state). Local oxl toolchain build:
+`/private/tmp/oxl` (upstream main). Local oxl binary: `/private/tmp/oxl/target/oxl`.
+
+## Current migration state: SQLite → DynamoDB via Floci (IN PROGRESS)
+
+Done:
+- `backend/main.oxl` storage layer rewritten to DynamoDB (`bench-runs` table, base key
+  `id`, GSI `list-index` (gsi1pk="runs", created_at) for history, GSI `status-index`
+  (status, created_at) for publish/dispatch queues + reconciliation). Unsigned requests
+  work against Floci (JSON 1.0, `X-Amz-Target: DynamoDB_20120810.*`).
+- Pipeline stage timestamps (`dispatched_at`, `started_at`, `finished_at`) recorded per
+  status transition — power the UI's pipeline panel.
+- Architecture constraint discovered: **a `http.Handler.route` that does network I/O
+  becomes transitive-suspendable and cannot satisfy the `http.Handler` interface**
+  (interfaces can't declare `susp`; `net.dial_timeout` propagates the mark). Fix:
+  API/worker split — the API process never touches Floci; it appends run rows to a
+  file inbox WAL (`data/runs-inbox.jsonl`) and reads a snapshot the worker rewrites
+  (`data/runs-snapshot.txt`, pipe-row format parsed by `rows_json`). Worker owns ALL
+  Floci access (inbox drain → PutItem → SNS publish → SQS receive → reconcile →
+  snapshot rewrite). Reset = marker file `data/runs-reset` → worker recreates table.
+- Verified working: inbox drain → DynamoDB insert, SNS publish (status → queued),
+  reset flow (table recreation), API reads from snapshot.
+
+## OPEN BUG (next step)
+
+Queued runs never reach `completed`. The worker receives SQS messages and cycles, but
+`process_run` doesn't complete them. Debug order:
+1. Worker's `id_row(id)` (GetItem via the raw net client in `ddb()`) — verify it returns
+   the row for a received message (it works in `inbox_process`).
+2. `process_run` → `update_status(id, "running")` → exec `/usr/bin/time -lp
+   bin/bench-target <profile> <iterations>` → `save_result`. Check whether the run
+   ever reaches `running` (pipeline `started_at > 0`).
+3. Watch for Floci emulator wedging: worker polls SQS every 0.5 s; Floci (long up)
+   intermittently stalls 5 s+ for one client while serving another instantly. A Floci
+   container restart clears wedges; DynamoDB data persists (bind-mounted
+   `.local/floci-data/`).
+4. Crash reports land in `~/Library/Logs/DiagnosticReports/bench-api-*.ips` — the
+   earlier segfault (`o_poll_send_pending`, nil-deref on missing `Items` key) was fixed
+   with nil guards; if new segfaults appear, parse the .ips (faulting frames name the
+   oxl poll machine, e.g. `o_poll_send_pending`).
+
+## Debugging tips that saved time here
+
+- oxl `println` output is lost on segfault/TERM (buffered) — prefer observable state
+  (DDB Scan via curl, API responses) over log traces.
+- `json.jget` returns nil for missing keys — **nil-check before `.child`/field reads**;
+  the segfault class was `items.child` on a missing `"Items"` key.
+- DynamoDB JSON bodies built by string concat: count braces carefully — the recurring
+  bug class was a missing/stray closing brace (validate a built body with `python3 -c
+  "import json;json.loads(open('...').read())"`).
+- Floci quirks: SNS→SQS fan-out silently drops messages (mitigated by
+  `reconcile_stuck`, at-least-once); killing a client mid-long-poll wedges that queue's
+  receive path permanently (worker uses short polling, `WaitTimeSeconds=0`); recreating
+  a queue/topic under the same name corrupts state (wipe `.local/floci-data/` +
+  `scripts/aws-setup.sh`).
+- oxl `for` loops have no C-style init form: `i := 0; for i < n { ... i = i + 1 }`.
+- oxl interfaces cannot declare `susp` methods; suspendability propagates transitively
+  through call edges.
+
+## Upstream issues filed (oxidean/oxl)
+
+- #298 `std/net/http` cannot set custom request headers (blocks DynamoDB JSON 1.0)
+- #299 HTTP server handlers cannot perform network I/O (suspend mark + interface)
+- #300 proposal: `oxl/extra` AWS SDK package (query/JSON 1.0/REST clients, SigV4)
+- Draft texts also in `.local/drafts/`.
+
+## Run stack
+
+```sh
+podman compose up -d floci          # AWS emulator on 127.0.0.1:4566
+./scripts/aws-setup.sh              # SNS topic + SQS queue + subscription
+scripts/dev.sh                      # builds backend, starts api+worker+SPA (5173)
+# or manually: nohup ./bin/bench-api worker &  nohup ./bin/bench-api &
+```
+
+API on :8080 (`/api/health`, `/api/runs` GET/POST/DELETE, `/api/runs/:id`), SPA on
+:5173 (proxies /api). Processes die with the tool shell — start detached
+(`subprocess.Popen(..., start_new_session=True)`) or via `scripts/dev.sh`.
+
+## Verification snippet
+
+```python
+import json, time, urllib.request
+def req(m, p, b=None):
+    r = urllib.request.Request("http://127.0.0.1:8080" + p, method=m,
+        data=json.dumps(b).encode() if b else None, headers={"content-type": "application/json"})
+    return json.loads(urllib.request.urlopen(r, timeout=15).read())
+run = req("POST", "/api/runs", {"profile": "compute", "iterations": 1000000})
+for _ in range(15):
+    time.sleep(2)
+    d = req("GET", "/api/runs/" + run["id"])
+    if d["status"] in ("completed", "failed"): break
+print(d["status"], d["result"])
+```
+
+Expected when the open bug is fixed: `completed` with elapsed_ms/itps/rss and
+pipeline timestamps populated; UI (127.0.0.1:5173) Overview shows KPIs + trend.
