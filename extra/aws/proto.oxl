@@ -1,0 +1,511 @@
+package aws
+
+// proto — the transport seam and the two wire-protocol helpers.
+// `send` is the ONLY function that touches s.t (the Transport iface):
+// it signs, builds the http.Request, and drives the retry loop.
+// query_call/json10_call layer the query-protocol and JSON 1.0
+// conventions on top; the service packages call those and never see
+// std/net/http.
+import "std/errors"
+
+import "std/strings"
+
+import "std/net/http"
+
+import "std/net/url"
+
+import "std/unicode/utf8"
+
+import "std/encoding/json"
+
+import "std/slices"
+
+/// retryable_status classifies the response for the retry loop:
+/// transport errors (e != nil path) and >=500 retry; 4xx never
+/// retries EXCEPT known throttling codes detected by the caller's
+/// classifier fn. The classifier is a plain fn(status, body,
+/// headers) -> bool because [T, err] fns can't be fn values (v0.2);
+/// a bool return is the legal shape.
+struct RetryProbe { status: int, body: str, headers: []http.Header }
+
+/// xorshift64star — deterministic jitter source. now_ms() seeds it
+/// in production; tests pass fixed seeds.
+fn xorshift64(x: int) -> int {
+    // mask keeps everything non-negative so / is an exact >>;
+    // 64x64 multiply wraps (two's-complement) like the C backend's i64
+    v := x & 9223372036854775807
+    if v == 0 {
+        v = 2654435769
+    }
+    v = v * 6364136223846793005 + 1442695040888963407 & 9223372036854775807
+    v = v ^ v / 2147483648
+    v = v * 3202034522624059733 + 1 & 9223372036854775807
+    v = v ^ v / 536870912
+    return v
+}
+
+/// jitter_ms returns a value in [0, bound) from a seed.
+fn jitter_ms(seed: int, bound: int) -> int {
+    if bound <= 0 {
+        return 0
+    }
+    return xorshift64(seed) % bound
+}
+
+/// backoff_ms is the full-jitter exponential cap for attempt n
+/// (0-indexed): uniform in [0, min(20000, 100 << n)].
+fn backoff_ms(attempt: int, seed: int) -> int {
+    cap := 100
+    i := 0
+    for i < attempt {
+        cap = cap * 2
+        if cap > 20000 {
+            cap = 20000
+            break
+        }
+        i = i + 1
+    }
+    return jitter_ms(seed, cap)
+}
+
+/// send is the transport seam: sign -> s.t.do -> retry on the
+/// classifier's say-so. Every signed attempt reuses one signature —
+//  the timestamp is one instant; AWS tolerates it for minutes.
+fn (s ref Sess) send(service: str, path: str, query: str, headers: []http.Header, body: str, retryable: fn(int, str, []http.Header) -> bool) -> [http.Response, err] {
+    bad := http.Response{status: 0, reason: "", headers: mkslice(http.Header, 0), body: "", ctype: "", chunked: false, trailers: mkslice(http.Header, 0)}
+    qstr := query
+    ep := service_endpoint(s.cfg, service)
+    [u, ue] = http.parse_url(ep)
+    if ue != nil {
+        return bad, ue
+    }
+    host := u.host
+    if u.secure == 0 && u.port != 80 || u.secure != 0 && u.port != 443 {
+        host = u.host + ":" + itoa(u.port)
+    }
+    // u.path may itself carry a query for exotic endpoints — merge it
+    // into the signed/sent query
+    q := find(u.path, "?")
+    if q >= 0 {
+        if len(qstr) == 0 {
+            qstr = substr(u.path, q + 1, len(u.path))
+        } else {
+            qstr = qstr + "&" + substr(u.path, q + 1, len(u.path))
+        }
+    }
+    extra := ""
+    if len(path) > 1 {
+        // REST-family callers sign a path joined under the endpoint's
+        // prefix — it must reach the wire the same way it signs
+        extra = path
+    }
+    // rebuild the URL from the endpoint minus a path-embedded query —
+    // a '?' inside the authority (no '/' between the authority and the
+    // '?') belongs to the host token parse_url already absorbed, so
+    // leave it alone
+    base := ep
+    eq := find(base, "?")
+    if eq >= 0 {
+        ds := find(base, "://")
+        start := 0
+        if ds >= 0 {
+            start = ds + 3
+        }
+        if find(substr(base, start, eq), "/") >= 0 {
+            base = substr(base, 0, eq)
+        }
+    }
+    full := base + extra
+    if len(qstr) > 0 {
+        full = full + "?" + qstr
+    }
+    // the signed canonical path is whatever the wire request-target
+    // will be — derive it from the built URL so the two can never
+    // diverge (a "/" endpoint prefix must not sign "//x" for "/x")
+    [fu, _fe] = http.parse_url(full)
+    upath := fu.path
+    q2 := find(upath, "?")
+    if q2 >= 0 {
+        upath = substr(upath, 0, q2)
+    }
+    signed := sign_headers(s.cred, region_or(s.cfg), service, "POST", upath, qstr, host, headers, body, now_ms() / 1000)
+    req := http.Request{method: "POST", url: full, headers: signed, body: body, redirects: 0, decompress: false, proxy: "", http_version: ""}
+    attempt := 0
+    for true {
+        [resp, e] = s.t.do(req)
+        if e != nil {
+            if attempt >= s.cfg.retries {
+                return bad, e
+            }
+        } else if !retryable(resp.status, resp.body, resp.headers) {
+            return resp, nil
+        } else if attempt >= s.cfg.retries {
+            return resp, nil
+        }
+        msleep(backoff_ms(attempt, now_ms()))
+        attempt = attempt + 1
+    }
+    return bad, errors.new("aws: unreachable retry loop")
+}
+
+/// aws_code_normalize reduces an AWS error-type token to the bare
+/// code: strips a namespace prefix (ns#Code) and the trailing
+/// ":detail" suffix x-amzn-errortype can carry.
+fn aws_code_normalize(code: str) -> str {
+    c := code
+    hash := find(c, "#")
+    if hash >= 0 {
+        c = substr(c, hash + 1, len(c))
+    }
+    colon := find(c, ":")
+    if colon >= 0 {
+        c = substr(c, 0, colon)
+    }
+    return c
+}
+
+/// is_throttle_code reports whether an AWS error code asks for a
+/// retry — shared by both protocol classifiers.
+fn is_throttle_code(code: str) -> bool {
+    if strings.contains(code, "Throttling") {
+        return true
+    }
+    return code == "RequestLimitExceeded" || code == "ProvisionedThroughputExceededException" || code == "LimitExceededException" || code == "PriorRequestNotComplete" || code == "TransactionInProgressException" || code == "RequestThrottledException" || code == "ThrottledException" || code == "RequestThrottled" || code == "TooManyRequestsException" || code == "SlowDown" || code == "BandwidthLimitExceeded" || code == "EC2ThrottledException"
+}
+
+/// form_encode renders the query-protocol body: Action + Version +
+/// params as application/x-www-form-urlencoded (queryescape is the
+/// RFC-compatible encoder for this body — plus-sign for space is the
+/// form contract, distinct from SigV4's uri_encode).
+fn form_encode(action: str, version: str, params: []Pair) -> str {
+    out := "Action=" + url.queryescape(action) + "&Version=" + url.queryescape(version)
+    i := 0
+    for i < len(params) {
+        out = out + "&" + url.queryescape(params[i].k) + "=" + url.queryescape(params[i].v)
+        i = i + 1
+    }
+    return out
+}
+
+/// XHit carries xtag_at's hit flag (multi-returns are [T, err] only).
+struct XHit { text: str, ok: bool }
+
+/// xtag returns the text inside the first `<tag>…</tag>` block.
+/// AWS query-protocol member elements are unprefixed; the match
+/// requires the tag name be followed by `>`, ` ` or `/` so <Error>
+/// can't match inside <ErrorResponse>.
+fn xtag(body: str, tag: str) -> str {
+    h := xtag_at(body, tag, 0)
+    return h.text
+}
+
+/// xtag_at finds the first <tag> block at or after `from` and returns
+/// its inner text. ok=false when absent.
+fn xtag_at(body: str, tag: str, from: int) -> XHit {
+    miss := XHit{text: "", ok: false}
+    open := "<" + tag
+    i := from
+    for i < len(body) {
+        j := find(substr(body, i, len(body)), open)
+        if j < 0 {
+            return miss
+        }
+        j = j + i
+        after := j + len(open)
+        if after >= len(body) {
+            return miss
+        }
+        nc := byteat(body, after)
+        if nc == 62 {
+            // <tag> — content starts here; find </tag>
+            close := "</" + tag + ">"
+            k := find(substr(body, after + 1, len(body)), close)
+            if k < 0 {
+                return miss
+            }
+            return XHit{text: substr(body, after + 1, after + 1 + k), ok: true}
+        }
+        if nc == 32 || nc == 9 || nc == 47 {
+            // <tag attr…> or <tag/> — skip to '>' then either content
+            // or self-close
+            k := find(substr(body, after, len(body)), ">")
+            if k < 0 {
+                return miss
+            }
+            k = k + after
+            if byteat(body, k - 1) == 47 {
+                i = k + 1
+                continue // self-closing <tag/>
+            }
+            close := "</" + tag + ">"
+            m := find(substr(body, k + 1, len(body)), close)
+            if m < 0 {
+                return miss
+            }
+            return XHit{text: substr(body, k + 1, k + 1 + m), ok: true}
+        }
+        i = j + len(open)
+    }
+    return miss
+}
+
+/// xblocks returns the inner text of every <tag>…</tag> in order —
+/// repeated-member extraction (SQS <Message> lists, SNS <member>).
+fn xblocks(body: str, tag: str) -> own []str {
+    out := mkslice(str, 0)
+    open := "<" + tag
+    close := "</" + tag + ">"
+    i := 0
+    for i < len(body) {
+        j := find(substr(body, i, len(body)), open)
+        if j < 0 {
+            break
+        }
+        j = j + i
+        after := j + len(open)
+        if after >= len(body) {
+            break
+        }
+        nc := byteat(body, after)
+        start := -1
+        if nc == 62 {
+            start = after + 1
+        } else if nc == 32 || nc == 9 {
+            k := find(substr(body, after, len(body)), ">")
+            if k < 0 {
+                break
+            }
+            k = k + after
+            if byteat(body, k - 1) == 47 {
+                i = k + 1
+                continue
+            }
+            start = k + 1
+        } else {
+            i = j + len(open)
+            continue
+        }
+        m := find(substr(body, start, len(body)), close)
+        if m < 0 {
+            break
+        }
+        out = push(out, substr(body, start, start + m))
+        i = start + m + len(close)
+    }
+    return slices.clone(out)
+}
+
+/// xml_unescape reverses the five entity refs AWS embeds in text
+/// nodes (&amp; &lt; &gt; &quot; &apos; — order matters: &amp; first
+/// would double-decode, so a single left-to-right pass handles all).
+fn xml_unescape(s: str) -> str {
+    out := ""
+    i := 0
+    for i < len(s) {
+        c := byteat(s, i)
+        if c == 38 {
+            // entity — match the known five; unknown passes through
+            if find(substr(s, i, len(s)), "&amp;") == 0 {
+                out = out + "&"
+                i = i + 5
+                continue
+            }
+            if find(substr(s, i, len(s)), "&lt;") == 0 {
+                out = out + "<"
+                i = i + 4
+                continue
+            }
+            if find(substr(s, i, len(s)), "&gt;") == 0 {
+                out = out + ">"
+                i = i + 4
+                continue
+            }
+            if find(substr(s, i, len(s)), "&quot;") == 0 {
+                out = out + "\""
+                i = i + 6
+                continue
+            }
+            if find(substr(s, i, len(s)), "&apos;") == 0 {
+                out = out + "'"
+                i = i + 6
+                continue
+            }
+            if i + 2 < len(s) && byteat(s, i + 1) == 35 {
+                // numeric character reference &#NN; or &#xHH;
+                j := i + 2
+                base := 10
+                if j < len(s) && (byteat(s, j) == 120 || byteat(s, j) == 88) {
+                    base = 16
+                    j = j + 1
+                }
+                cp := 0
+                nd := 0
+                for j < len(s) && byteat(s, j) != 59 {
+                    d := ent_digit(byteat(s, j), base)
+                    if d < 0 {
+                        break
+                    }
+                    cp = cp * base + d
+                    j = j + 1
+                    nd = nd + 1
+                }
+                if nd > 0 && j < len(s) && byteat(s, j) == 59 {
+                    out = out + utf8.encode(cp)
+                    i = j + 1
+                    continue
+                }
+            }
+        }
+        out = out + substr(s, i, i + 1)
+        i = i + 1
+    }
+    return out
+}
+
+/// ent_digit parses one decimal or hex digit of a numeric character
+/// reference — -1 when c is not a digit of the base.
+fn ent_digit(c: int, base: int) -> int {
+    d := -1
+    if c >= 48 && c <= 57 {
+        d = c - 48
+    } else if c >= 97 && c <= 102 {
+        d = c - 87
+    } else if c >= 65 && c <= 70 {
+        d = c - 55
+    }
+    if d < 0 || d >= base {
+        return -1
+    }
+    return d
+}
+
+/// query_error parses the query-protocol error shape
+/// (<ErrorResponse><Error><Code/><Message/></Error><RequestId/>) into
+/// a boxed AwsError.
+fn query_error(service: str, status: int, body: str) -> err {
+    eblk := xtag(body, "Error")
+    code := xml_unescape(xtag(eblk, "Code"))
+    msg := xml_unescape(xtag(eblk, "Message"))
+    rid := xml_unescape(xtag(body, "RequestId"))
+    if len(code) == 0 {
+        code = "HTTP " + itoa(status)
+    }
+    return aws_error(service, status, code, msg, rid)
+}
+
+/// query_retryable — >=500 or a 4xx whose <Code> is a throttle code.
+fn query_retryable(status: int, body: str, headers: []http.Header) -> bool {
+    if status >= 500 {
+        return true
+    }
+    if status >= 400 && status < 500 {
+        code := xtag(xtag(body, "Error"), "Code")
+        return is_throttle_code(code)
+    }
+    return false
+}
+
+/// query_call is the query-protocol helper: form-encode, POST to the
+/// service endpoint, return the response body or a boxed AwsError.
+fn (s ref Sess) query_call(service: str, action: str, version: str, params: []Pair) -> [str, err] {
+    body := form_encode(action, version, params)
+    hs := mkslice(http.Header, 1)
+    hs[0] = http.Header{name: "content-type", value: "application/x-www-form-urlencoded; charset=utf-8"}
+    [resp, e] = s.send(service, "/", "", hs, body, query_retryable)
+    if e != nil {
+        return "", e
+    }
+    if resp.status >= 200 && resp.status < 300 {
+        return resp.body, nil
+    }
+    return "", query_error(service, resp.status, resp.body)
+}
+
+/// json_retryable — >=500 or a 4xx whose error type is throttling.
+/// The code comes from x-amzn-errortype when present, else __type.
+fn json_retryable(status: int, body: str, headers: []http.Header) -> bool {
+    if status >= 500 {
+        return true
+    }
+    if status >= 400 && status < 500 {
+        code := ""
+        i := 0
+        for i < len(headers) {
+            if lwr(headers[i].name) == "x-amzn-errortype" {
+                code = headers[i].value
+            }
+            i = i + 1
+        }
+        if len(code) == 0 {
+            j := json.jparse(body)
+            t := json.jget(j, "__type")
+            if t != nil {
+                code = t.s
+            }
+        }
+        return is_throttle_code(aws_code_normalize(code))
+    }
+    return false
+}
+
+/// json_error builds the boxed AwsError for a JSON 1.0 failure:
+/// code from x-amzn-errortype or the body's __type (namespace
+/// prefix stripped), message from message/Message.
+fn json_error(service: str, status: int, headers: []http.Header, body: str) -> err {
+    code := ""
+    i := 0
+    for i < len(headers) {
+        if lwr(headers[i].name) == "x-amzn-errortype" {
+            code = headers[i].value
+        }
+        i = i + 1
+    }
+    msg := ""
+    j := json.jparse(body)
+    t := json.jget(j, "__type")
+    if len(code) == 0 && t != nil {
+        code = t.s
+    }
+    m := json.jget(j, "message")
+    if m == nil {
+        m = json.jget(j, "Message")
+    }
+    if m != nil {
+        msg = m.s
+    }
+    code = aws_code_normalize(code)
+    if len(code) == 0 {
+        code = "HTTP " + itoa(status)
+    }
+    rid := ""
+    for i < len(headers) {
+        if lwr(headers[i].name) == "x-amzn-requestid" {
+            rid = headers[i].value
+        }
+        i = i + 1
+    }
+    return aws_error(service, status, code, msg, rid)
+}
+
+/// json10_call is the JSON 1.0 helper: X-Amz-Target + the
+/// application/x-amz-json-1.0 content type, body is tojson(payload);
+/// the return is the parsed response tree (jnull on an empty body).
+fn (s ref Sess) json10_call(service: str, target_prefix: str, op: str, payload: ref json.Json) -> [own json.Json, err] {
+    body := json.tojson(payload)
+    hs := mkslice(http.Header, 2)
+    hs[0] = http.Header{name: "content-type", value: "application/x-amz-json-1.0"}
+    hs[1] = http.Header{name: "x-amz-target", value: target_prefix + "." + op}
+    [resp, e] = s.send(service, "/", "", hs, body, json_retryable)
+    if e != nil {
+        return nil, e
+    }
+    if resp.status >= 200 && resp.status < 300 {
+        j := json.jparse(resp.body)
+        tb := strings.trim(resp.body)
+        if j != nil && j.kind == 0 && len(tb) > 0 && tb != "null" {
+            return nil, aws_error(service, resp.status, "SerializationError", "aws: " + service + " response body is not valid JSON", "")
+        }
+        return j, nil
+    }
+    return nil, json_error(service, resp.status, resp.headers, resp.body)
+}

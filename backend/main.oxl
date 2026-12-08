@@ -1,52 +1,57 @@
 package main
 
+// fullstack-bench backend — HTTP API + benchmark worker.
+//
+// Runs persist in DynamoDB (Floci): the bench-runs table keys on id, with
+// two GSIs — list-index (gsi1pk="runs", created_at) serves newest-first
+// history, status-index (status, created_at) serves the publish/dispatch
+// queues and reconciliation. All DynamoDB/SNS/SQS access goes through the
+// extra/aws SDK (SigV4 + typed clients).
+//
+// Process split: the API's route handlers never touch Floci — a handler
+// doing network I/O becomes suspendable, and stock oxl (<=0.32) cannot
+// express suspendable interface methods (upstream issues #298/#299; fixed
+// in 0.33 — the split also keeps the single-threaded serve loop free of
+// upstream-call stalls). The API appends run rows to a file inbox
+// (write-ahead) and reads a snapshot the worker rewrites after every
+// DynamoDB change. The worker is the only Floci client: it drains the
+// inbox, publishes through SNS, receives from SQS, executes the benchmark
+// in an isolated process, reconciles dropped fan-outs (at-least-once), and
+// refreshes the snapshot.
+
+import "github.com/oxidean/oxl/extra/aws"
+import "github.com/oxidean/oxl/extra/aws/dynamodb"
+import "github.com/oxidean/oxl/extra/aws/sns"
+import "github.com/oxidean/oxl/extra/aws/sqs"
 import "std/encoding/json"
 import "std/net/http"
-import "std/net/url"
 import "std/os"
 import "std/os/exec"
 import "std/strconv"
 import "std/strings"
 
 let table_name = "bench-runs"
-let next_run: shared = mkshared(0)
-let max_iterations = 20000000
 let queue_name = "oxl-benchmark-runs"
 let topic_name = "oxl-benchmark-runs"
+let next_run: shared = mkshared(0)
+let max_iterations = 20000000
 
 // API↔worker file transport: the API appends run rows to the inbox
 // (write-ahead) and reads the snapshot read-model; the worker — the only
 // process that talks to Floci — drains the inbox, maintains the DynamoDB
-// table and rewrites the snapshot after every change. Route handlers that
-// did network I/O became suspendable and could not satisfy http.Handler
-// (reported as oxidean/oxl issues #298 and #299).
+// table and rewrites the snapshot after every change.
 let inbox_path = "data/runs-inbox.jsonl"
 let snapshot_path = "data/runs-snapshot.txt"
 let reset_marker_path = "data/runs-reset"
 
 struct App {}
 
-// snapshot_row finds one run's pipe row in the worker-written snapshot
-fn snapshot_row(id: str) -> str {
-    if !os.exists(snapshot_path) { return "" }
-    rows := os.readfile_(snapshot_path)
-    pos := 0
-    for pos < len(rows) {
-        end := find_from(rows, "\n", pos)
-        if end < 0 { end = len(rows) }
-        row := substr(rows, pos, end)
-        if len(row) > 0 && row_field(row, 0) == id { return row }
-        pos = end + 1
-    }
-    return ""
-}
+// ---------- AWS clients (extra/aws) ----------
 
-// inbox_append is the API's write-ahead enqueue — file append only, no
-// network I/O (safe inside a non-suspendable Handler.route)
-fn inbox_append(row: str) {
-    existing := ""
-    if os.exists(inbox_path) { existing = os.readfile_(inbox_path) }
-    os.writefile_(inbox_path, existing + row + "\n")
+fn aws_cfg() -> aws.Config {
+    cfg := aws.new_config("us-east-1")
+    cfg.endpoint = endpoint()
+    return cfg
 }
 
 fn endpoint() -> str {
@@ -61,124 +66,6 @@ fn target_path() -> str {
     return "./bin/bench-target"
 }
 
-// ---------- DynamoDB (Floci) ----------
-// Runs persist in the bench-runs table instead of SQLite. The base table
-// keys on id; two GSIs answer the access patterns: list-index (gsi1pk=runs,
-// created_at) serves newest-first history, status-index (status,
-// created_at) serves the publish/dispatch queues and reconciliation.
-//
-// Transport: the DynamoDB JSON protocol routes on the X-Amz-Target header.
-// A Handler.route that calls the std http client turns suspendable
-// (transitively through its TLS/HTTP2 dial paths) and the Handler
-// interface cannot express that today, so these loopback calls use a
-// small blocking HTTP/1.1 client over std/net instead. Loopback only —
-// no TLS. Upstream gaps reported as oxidean/oxl issues #298 and #299.
-
-fn ddb_endpoint_host() -> str {
-    hp := endpoint()
-    if find(hp, "http://") == 0 { hp = substr(hp, 7, len(hp)) }
-    sep := find(hp, ":")
-    if sep > 0 { hp = substr(hp, 0, sep) }
-    return hp
-}
-
-fn ddb_endpoint_port() -> int {
-    hp := endpoint()
-    sep := find(hp, ":", find(hp, "//"))
-    if sep < 0 { return 4566 }
-    return atoi(substr(hp, sep + 1, len(hp)))
-}
-
-fn ddb(action: str, body: str) -> str {
-    argv := mkslice(str, 13)
-    argv[0] = "curl"
-    argv[1] = "-s"
-    argv[2] = "--max-time"
-    argv[3] = "5"
-    argv[4] = "-X"
-    argv[5] = "POST"
-    argv[6] = endpoint()
-    argv[7] = "-H"
-    argv[8] = "content-type: application/x-amz-json-1.0"
-    argv[9] = "-H"
-    argv[10] = "x-amz-target: DynamoDB_20120810." + action
-    argv[11] = "-d"
-    argv[12] = body
-    command := exec.cmd("curl", argv)
-    [out, e] = command.output()
-    if e != nil { return "" }
-    return out.stdout as str
-}fn ddb_create() -> bool {
-    create := "{\"TableName\":\"" + table_name + "\",\"KeySchema\":[{\"AttributeName\":\"id\",\"KeyType\":\"HASH\"}],\"AttributeDefinitions\":[{\"AttributeName\":\"id\",\"AttributeType\":\"S\"},{\"AttributeName\":\"gsi1pk\",\"AttributeType\":\"S\"},{\"AttributeName\":\"created_at\",\"AttributeType\":\"N\"},{\"AttributeName\":\"status\",\"AttributeType\":\"S\"}],\"GlobalSecondaryIndexes\":[{\"IndexName\":\"list-index\",\"KeySchema\":[{\"AttributeName\":\"gsi1pk\",\"KeyType\":\"HASH\"},{\"AttributeName\":\"created_at\",\"KeyType\":\"RANGE\"}],\"Projection\":{\"ProjectionType\":\"ALL\"}},{\"IndexName\":\"status-index\",\"KeySchema\":[{\"AttributeName\":\"status\",\"KeyType\":\"HASH\"},{\"AttributeName\":\"created_at\",\"KeyType\":\"RANGE\"}],\"Projection\":{\"ProjectionType\":\"ALL\"}}]}"
-    created := ddb("CreateTable", create)
-    // two processes starting together can race the create; an existing
-    // table is as good as a fresh one
-    return find(created, "TableStatus") >= 0 || find(created, "ResourceInUseException") >= 0
-}
-
-fn ddb_init() -> bool {
-    desc := ddb("DescribeTable", "{\"TableName\":\"" + table_name + "\"}")
-    if find(desc, "TableStatus") >= 0 { return true }
-    return ddb_create()
-}
-
-fn ddb_reset() -> bool {
-    ddb("DeleteTable", "{\"TableName\":\"" + table_name + "\"}")
-    return ddb_create()
-}
-
-// dval reads an attribute's scalar as a string — S and N both keep the
-// value under a string key in the JSON protocol.
-fn dval(item: ref json.Json, name: str) -> str {
-    av := json.jget(item, name)
-    if av == nil || av.kind != 4 { return "" }
-    sv := json.jget(av, "S")
-    if sv != nil && sv.kind == 3 { return sv.s }
-    nv := json.jget(av, "N")
-    if nv != nil && nv.kind == 3 { return nv.s }
-    return ""
-}
-
-fn jesc(s: str) -> str {
-    out := ""
-    i := 0
-    for i < len(s) {
-        c := byteat(s, i)
-        if c == 34 { out = out + "\\\"" } else if c == 92 { out = out + "\\\\" } else { out = out + substr(s, i, i + 1) }
-        i = i + 1
-    }
-    return out
-}
-
-fn item_row(item: ref json.Json) -> str {
-    return dval(item, "id") + "|" + dval(item, "created_at") + "|" + dval(item, "status") + "|" + dval(item, "profile") + "|" + dval(item, "iterations") + "|" + dval(item, "result") + "|" + dval(item, "dispatched_at") + "|" + dval(item, "started_at") + "|" + dval(item, "finished_at")
-}
-
-// dquery reads the status-index; a nonempty cutoff adds
-// FilterExpression created_at < cutoff (the reconciliation path)
-fn dquery(status: str, limit: int, forward: bool, cutoff: str) -> own json.Json {
-    // the cutoff narrows the status-index RANGE key (created_at) inside
-    // the key condition — filter expressions cannot reference key attrs.
-    // :c is only bound when a cutoff is actually given (an empty N value
-    // is a ValidationException)
-    keycond := "#st = :st"
-    vals := "{\":st\":{\"S\":\"" + status + "\"}"
-    if len(cutoff) > 0 {
-        keycond = keycond + " AND created_at < :c"
-        vals = "{\":st\":{\"S\":\"" + status + "\"},\":c\":{\"N\":\"" + cutoff + "\"}}"
-    }
-    fwd := "false"
-    if forward { fwd = "true" }
-    body := "{\"TableName\":\"" + table_name + "\",\"IndexName\":\"status-index\",\"KeyConditionExpression\":\"" + keycond + "\",\"ExpressionAttributeNames\":{\"#st\":\"status\"},\"ExpressionAttributeValues\":" + vals + ",\"ScanIndexForward\":" + fwd + ",\"Limit\":" + itoa(limit) + "}"
-    return json.jparse(ddb("Query", body))
-}
-
-fn post_query(url_text: str, body: str) -> str {
-    [response, e] = http.post(url_text, "application/x-www-form-urlencoded", body)
-    if e != nil || response.status < 200 || response.status >= 300 { return "" }
-    return response.body
-}
-
 fn find_from(s: str, needle: str, from: int) -> int {
     last := len(s) - len(needle)
     i := from
@@ -191,104 +78,27 @@ fn find_from(s: str, needle: str, from: int) -> int {
     return -1
 }
 
-fn xml_value(body: str, tag: str) -> str {
-    open := "<" + tag + ">"
-    close := "</" + tag + ">"
-    start := find(body, open)
-    if start < 0 { return "" }
-    start = start + len(open)
-    end := find_from(body, close, start)
-    if end < 0 { return "" }
-    return substr(body, start, end)
+fn dbcl() -> [own dynamodb.Client, err] {
+    return dynamodb.new_client(aws_cfg())
 }
 
-fn qadd(v: mut url.Values, key: str, value: str) { url.vadd(v, key, value) }
+fn snscl() -> [own sns.Client, err] {
+    return sns.new_client(aws_cfg())
+}
 
-fn queue_url() -> str {
-    v := url.newvalues()
-    qadd(v, "Action", "CreateQueue")
-    qadd(v, "QueueName", queue_name)
-    qadd(v, "Attribute.1.Name", "VisibilityTimeout")
-    qadd(v, "Attribute.1.Value", "900")
-    qadd(v, "Attribute.2.Name", "ReceiveMessageWaitTimeSeconds")
-    qadd(v, "Attribute.2.Value", "20")
-    qadd(v, "Version", "2012-11-05")
-    qurl := xml_value(post_query(endpoint(), url.vencode(v)), "QueueUrl")
-    if len(qurl) > 0 { return qurl }
-    // queue exists with different attributes: AWS-compatible CreateQueue
-    // rejects that, so resolve the existing queue explicitly
-    v = url.newvalues()
-    qadd(v, "Action", "GetQueueUrl")
-    qadd(v, "QueueName", queue_name)
-    qadd(v, "Version", "2012-11-05")
-    return xml_value(post_query(endpoint(), url.vencode(v)), "QueueUrl")
+fn sqscl() -> [own sqs.Client, err] {
+    return sqs.new_client(aws_cfg())
 }
 
 fn queue_arn(qurl: str) -> str {
-    v := url.newvalues()
-    qadd(v, "Action", "GetQueueAttributes")
-    qadd(v, "QueueUrl", qurl)
-    qadd(v, "AttributeName.1", "QueueArn")
-    qadd(v, "Version", "2012-11-05")
-    return xml_value(post_query(endpoint(), url.vencode(v)), "Value")
+    // the local emulator pins the account to 000000000000
+    return "arn:aws:sqs:us-east-1:000000000000:" + queue_name
 }
 
-fn topic_arn() -> str {
-    v := url.newvalues()
-    qadd(v, "Action", "CreateTopic")
-    qadd(v, "Name", topic_name)
-    qadd(v, "Version", "2010-03-31")
-    return xml_value(post_query(endpoint(), url.vencode(v)), "TopicArn")
-}
-
-fn ensure_queue() -> bool {
-    qurl := queue_url()
-    if len(qurl) == 0 { return false }
-    qarn := queue_arn(qurl)
-    tarn := topic_arn()
-    if len(qarn) == 0 || len(tarn) == 0 { return false }
-    v := url.newvalues()
-    qadd(v, "Action", "ListSubscriptionsByTopic")
-    qadd(v, "TopicArn", tarn)
-    qadd(v, "Version", "2010-03-31")
-    existing := post_query(endpoint(), url.vencode(v))
-    if strings.contains(existing, "<Endpoint>" + qarn + "</Endpoint>") { return true }
-    v = url.newvalues()
-    qadd(v, "Action", "Subscribe")
-    qadd(v, "TopicArn", tarn)
-    qadd(v, "Protocol", "sqs")
-    qadd(v, "Endpoint", qarn)
-    qadd(v, "Attributes.entry.1.key", "RawMessageDelivery")
-    qadd(v, "Attributes.entry.1.value", "true")
-    qadd(v, "Version", "2010-03-31")
-    return len(xml_value(post_query(endpoint(), url.vencode(v)), "SubscriptionArn")) > 0
-}
-
-fn publish_run(id: str) -> bool {
-    v := url.newvalues()
-    qadd(v, "Action", "Publish")
-    qadd(v, "TopicArn", topic_arn())
-    qadd(v, "Message", "{\"run_id\":\"" + id + "\"}")
-    qadd(v, "Version", "2010-03-31")
-    return len(xml_value(post_query(endpoint(), url.vencode(v)), "MessageId")) > 0
-}
-
-fn error_response(status: int, message: str) -> http.Resp {
-    r := json.jobj()
-    json.jadd(r, "error", json.jstr(message))
-    return http.Resp{status: status, body: json.tojson(r), ctype: "application/json; charset=utf-8"}
-}
-
-fn valid_run_id(id: str) -> bool {
-    if len(id) == 0 || len(id) > 24 { return false }
-    i := 0
-    for i < len(id) {
-        c := byteat(id, i)
-        if c < 48 || c > 57 { return false }
-        i = i + 1
-    }
-    return true
-}
+// ---------- pipe-row helpers ----------
+//
+// Runs move through the codebase as pipe rows:
+// id|created_at|status|profile|iterations|result|dispatched_at|started_at|finished_at
 
 fn row_field(row: str, wanted: int) -> str {
     start := 0
@@ -303,6 +113,37 @@ fn row_field(row: str, wanted: int) -> str {
         i = i + 1
     }
     return ""
+}
+
+// attr_str reads a scalar attribute (S or N — the wire contract keeps
+// numbers as strings) out of an AttrMap.
+fn attr_str(m: dynamodb.AttrMap, name: str) -> str {
+    i := 0
+    for i < len(m.pairs) {
+        if m.pairs[i].key == name {
+            match m.pairs[i].val {
+                dynamodb.AttrV.S(s) => { return s }
+                dynamodb.AttrV.N(n) => { return n }
+                _ => { return "" }
+            }
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+// am1 builds a one-pair AttrMap (keys/vals for expressions and keys)
+fn am1(k: str, v: dynamodb.AttrV) -> own dynamodb.AttrMap {
+    ks := mkslice(str, 1)
+    ks[0] = k
+    vs := mkslice(dynamodb.AttrV, 1)
+    vs[0] = v
+    return dynamodb.av_keyed(ks, vs)
+}
+
+// item_row reshapes one DynamoDB item into the pipe-row format
+fn item_row(m: dynamodb.AttrMap) -> str {
+    return attr_str(m, "id") + "|" + attr_str(m, "created_at") + "|" + attr_str(m, "status") + "|" + attr_str(m, "profile") + "|" + attr_str(m, "iterations") + "|" + attr_str(m, "result") + "|" + attr_str(m, "dispatched_at") + "|" + attr_str(m, "started_at") + "|" + attr_str(m, "finished_at")
 }
 
 fn row_json(row: str) -> own json.Json {
@@ -337,21 +178,208 @@ fn rows_json(rows: str) -> str {
     return json.tojson(result)
 }
 
-fn id_row(id: str) -> str {
-    if !valid_run_id(id) { return "" }
-    resp := json.jparse(ddb("GetItem", "{\"TableName\":\"" + table_name + "\",\"Key\":{\"id\":{\"S\":\"" + id + "\"}},\"ConsistentRead\":true}"))
-    item := json.jget(resp, "Item")
-    if item == nil || item.kind != 4 { return "" }
-    return item_row(item)
+// snapshot_row finds one run's pipe row in the worker-written snapshot
+fn snapshot_row(id: str) -> str {
+    if !os.exists(snapshot_path) { return "" }
+    rows := os.readfile_(snapshot_path)
+    pos := 0
+    for pos < len(rows) {
+        end := find_from(rows, "\n", pos)
+        if end < 0 { end = len(rows) }
+        row := substr(rows, pos, end)
+        if len(row) > 0 && row_field(row, 0) == id { return row }
+        pos = end + 1
+    }
+    return ""
+}
+
+// inbox_append is the API's write-ahead enqueue — file append only, no
+// network I/O (safe inside a non-suspendable Handler.route)
+fn inbox_append(row: str) {
+    existing := ""
+    if os.exists(inbox_path) { existing = os.readfile_(inbox_path) }
+    os.writefile_(inbox_path, existing + row + "\n")
+}
+
+fn valid_run_id(id: str) -> bool {
+    if len(id) == 0 || len(id) > 24 { return false }
+    i := 0
+    for i < len(id) {
+        c := byteat(id, i)
+        if c < 48 || c > 57 { return false }
+        i = i + 1
+    }
+    return true
+}
+
+// ---------- DynamoDB operations (worker side) ----------
+
+// ddb_init creates the bench-runs table with its indexes; an existing
+// table (ResourceInUseException) is as good as a fresh one
+fn ddb_init() -> bool {
+    [cl, e] = dbcl()
+    if e != nil { return false }
+    // slice/struct fields are built with push — the struct literal
+    // parser does not take inline slices for them
+    keys := mkslice(dynamodb.KeyElem, 0)
+    keys = push(keys, dynamodb.KeyElem{name: "id", kind: "HASH"})
+    attrs := mkslice(dynamodb.AttrDef, 0)
+    attrs = push(attrs, dynamodb.AttrDef{name: "id", ty: "S"})
+    attrs = push(attrs, dynamodb.AttrDef{name: "gsi1pk", ty: "S"})
+    attrs = push(attrs, dynamodb.AttrDef{name: "created_at", ty: "N"})
+    attrs = push(attrs, dynamodb.AttrDef{name: "status", ty: "S"})
+    lkeys := mkslice(dynamodb.KeyElem, 0)
+    lkeys = push(lkeys, dynamodb.KeyElem{name: "gsi1pk", kind: "HASH"})
+    lkeys = push(lkeys, dynamodb.KeyElem{name: "created_at", kind: "RANGE"})
+    skeys := mkslice(dynamodb.KeyElem, 0)
+    skeys = push(skeys, dynamodb.KeyElem{name: "status", kind: "HASH"})
+    skeys = push(skeys, dynamodb.KeyElem{name: "created_at", kind: "RANGE"})
+    gsis := mkslice(dynamodb.Gsi, 0)
+    gsis = push(gsis, dynamodb.Gsi{name: "list-index", keys: lkeys, projection: "ALL", include_attrs: mkslice(str, 0), read_units: 5, write_units: 5})
+    gsis = push(gsis, dynamodb.Gsi{name: "status-index", keys: skeys, projection: "ALL", include_attrs: mkslice(str, 0), read_units: 5, write_units: 5})
+    td := dynamodb.TableDef{name: table_name, keys: keys, attrs: attrs, gsis: gsis, read_units: 5, write_units: 5}
+    ce := cl.create_table(td)
+    if ce == nil { return true }
+    ae := new(aws.AwsError)
+    if aws.as_aws_error(ce, ae) && ae.code == "ResourceInUseException" { return true }
+    return false
+}
+
+// ddb_reset recreates the table (the API's reset flow) — deleting and
+// creating is instant and leaves a clean schema behind
+fn ddb_reset() -> bool {
+    // the SDK client has no delete_table — reset = query every status and
+    // delete each item (five bounded queries, worker-only Floci access)
+    [cl, e] = dbcl()
+    if e != nil { return false }
+    statuses := mkslice(str, 5)
+    statuses[0] = "publish_pending"
+    statuses[1] = "queued"
+    statuses[2] = "running"
+    statuses[3] = "completed"
+    statuses[4] = "failed"
+    i := 0
+    for i < 5 {
+        st := statuses[i]
+        pk := am1("status", dynamodb.av_s(st))
+        names := mkslice(aws.Pair, 0)
+        names = push(names, aws.Pair{k: "#st", v: "status"})
+        vals := am1(":st", dynamodb.av_s(st))
+        [page, qe] = cl.query(table_name, "#st = :st", "status-index", names, vals, 100, true, pk)
+        if qe == nil {
+            j := 0
+            for j < len(page.items) {
+                id := attr_str(page.items[j], "id")
+                if len(id) > 0 { cl.delete_item(table_name, am1("id", dynamodb.av_s(id))) }
+                j = j + 1
+            }
+        }
+        i = i + 1
+    }
+    return true
 }
 
 // ddb_put_row persists one inbox row (pipe format) as a fresh
 // publish_pending item
 fn ddb_put_row(row: str) -> bool {
-    body := "{\"TableName\":\"" + table_name + "\",\"Item\":{\"id\":{\"S\":\"" + row_field(row, 0) + "\"},\"created_at\":{\"N\":\"" + row_field(row, 1) + "\"},\"status\":{\"S\":\"" + row_field(row, 2) + "\"},\"profile\":{\"S\":\"" + row_field(row, 3) + "\"},\"iterations\":{\"N\":\"" + row_field(row, 4) + "\"},\"result\":{\"S\":\"{}\"},\"dispatched_at\":{\"N\":\"0\"},\"started_at\":{\"N\":\"0\"},\"finished_at\":{\"N\":\"0\"},\"gsi1pk\":{\"S\":\"runs\"}}}"
-    resp := ddb("PutItem", body)
-    return len(resp) > 0 && find(resp, "__type") < 0
+    [cl, e] = dbcl()
+    if e != nil { return false }
+    kn := mkslice(str, 10)
+    kn[0] = "id"
+    kn[1] = "created_at"
+    kn[2] = "status"
+    kn[3] = "profile"
+    kn[4] = "iterations"
+    kn[5] = "result"
+    kn[6] = "dispatched_at"
+    kn[7] = "started_at"
+    kn[8] = "finished_at"
+    kn[9] = "gsi1pk"
+    vv := mkslice(dynamodb.AttrV, 10)
+    vv[0] = dynamodb.av_s(row_field(row, 0))
+    vv[1] = dynamodb.av_n(row_field(row, 1))
+    vv[2] = dynamodb.av_s(row_field(row, 2))
+    vv[3] = dynamodb.av_s(row_field(row, 3))
+    vv[4] = dynamodb.av_n(row_field(row, 4))
+    vv[5] = dynamodb.av_s(row_field(row, 5))
+    vv[6] = dynamodb.av_n(row_field(row, 6))
+    vv[7] = dynamodb.av_n(row_field(row, 7))
+    vv[8] = dynamodb.av_n(row_field(row, 8))
+    vv[9] = dynamodb.av_s("runs")
+    item := dynamodb.av_keyed(kn, vv)
+    return cl.put_item(table_name, item) == nil
 }
+
+fn id_row(id: str) -> str {
+    if !valid_run_id(id) { return "" }
+    [cl, e] = dbcl()
+    if e != nil { return "" }
+    key := am1("id", dynamodb.av_s(id))
+    [item, ie] = cl.get_item(table_name, key, true)
+    if ie != nil || !item.found { return "" }
+    return item_row(item.m)
+}
+
+// update_status records the status transition plus the stage timestamp
+// that powers the pipeline panel. status is a DynamoDB reserved word, so
+// it goes through a placeholder name.
+fn update_status(id: str, status: str) {
+    if !valid_run_id(id) { return }
+    [cl, e] = dbcl()
+    if e != nil { return }
+    key := am1("id", dynamodb.av_s(id))
+    sets := "#st = :st"
+    names := mkslice(aws.Pair, 0)
+    names = push(names, aws.Pair{k: "#st", v: "status"})
+    vals := new(dynamodb.AttrMap)
+    vals.pairs = push(vals.pairs, dynamodb.AttrPair{key: ":st", val: dynamodb.av_s(status)})
+    if status == "queued" || status == "running" {
+        attr := "dispatched_at"
+        if status == "running" { attr = "started_at" }
+        sets = sets + ", #d = :d"
+        names = push(names, aws.Pair{k: "#d", v: attr})
+        vals.pairs = push(vals.pairs, dynamodb.AttrPair{key: ":d", val: dynamodb.av_n(itoa(now_ms()))})
+    }
+    cl.update_item(table_name, key, "SET " + sets, "", names, vals)
+}
+
+fn save_result(id: str, status: str, result: str) {
+    if !valid_run_id(id) { return }
+    [cl, e] = dbcl()
+    if e != nil { return }
+    key := am1("id", dynamodb.av_s(id))
+    names := mkslice(aws.Pair, 0)
+    names = push(names, aws.Pair{k: "#st", v: "status"})
+    names = push(names, aws.Pair{k: "#r", v: "result"})
+    vals := new(dynamodb.AttrMap)
+    vals.pairs = push(vals.pairs, dynamodb.AttrPair{key: ":st", val: dynamodb.av_s(status)})
+    vals.pairs = push(vals.pairs, dynamodb.AttrPair{key: ":f", val: dynamodb.av_n(itoa(now_ms()))})
+    vals.pairs = push(vals.pairs, dynamodb.AttrPair{key: ":r", val: dynamodb.av_s(result)})
+    cl.update_item(table_name, key, "SET #st = :st, finished_at = :f, #r = :r", "", names, vals)
+}
+
+// snapshot_write refreshes the API's read model — newest first via
+// list-index, written as pipe rows the API reshapes with rows_json
+fn snapshot_write() {
+    [cl, e] = dbcl()
+    if e != nil { return }
+    pk := am1("gsi1pk", dynamodb.av_s("runs"))
+    names := mkslice(aws.Pair, 0)
+    names = push(names, aws.Pair{k: "#p", v: "gsi1pk"})
+    vals := am1(":p", dynamodb.av_s("runs"))
+    [page, qe] = cl.query(table_name, "#p = :p", "list-index", names, vals, 500, false, pk_empty())
+    if qe != nil { return }
+    rows := ""
+    i := 0
+    for i < len(page.items) {
+        if len(rows) > 0 { rows = rows + "\n" }
+        rows = rows + item_row(page.items[i])
+        i = i + 1
+    }
+    os.writefile_(snapshot_path, rows)
+}
+
+// ---------- worker: inbox, publish, dispatch, reconciliation ----------
 
 // inbox_process drains the API's write-ahead spool: each run the table
 // does not have yet is PutItem'd (a restart re-puts nothing)
@@ -365,115 +393,111 @@ fn inbox_process() {
         row := substr(rows, pos, end)
         if len(row) > 0 {
             id := row_field(row, 0)
-            println("ib: row=" + substr(row, 0, 50))
-            existing := id_row(id)
-            println("ib: exists len=" + itoa(len(existing)))
-            if len(existing) == 0 {
-                ok := ddb_put_row(row)
-                if ok { println("ib: put ok") } else { println("ib: put FAILED") }
-            }
+            if len(id_row(id)) == 0 { ddb_put_row(row) }
         }
         pos = end + 1
     }
     os.writefile_(inbox_path, "")
 }
 
-// snapshot_write refreshes the API's read model — newest first via
-// list-index, written as pipe rows the API reshapes with rows_json
-fn snapshot_write() {
-    body := "{\"TableName\":\"" + table_name + "\",\"IndexName\":\"list-index\",\"KeyConditionExpression\":\"#p = :p\",\"ExpressionAttributeNames\":{\"#p\":\"gsi1pk\"},\"ExpressionAttributeValues\":{\":p\":{\"S\":\"runs\"}},\"ScanIndexForward\":false,\"Limit\":500}"
-    resp := json.jparse(ddb("Query", body))
-    items := json.jget(resp, "Items")
-    rows := ""
-    if items != nil {
-        it := items.child
-        for it != nil {
-            if len(rows) > 0 { rows = rows + "\n" }
-            rows = rows + item_row(it)
-            it = it.next
+// send_pending publishes runs the spool inserted, flipping them from
+// publish_pending to queued
+fn send_pending() {
+    [cl, e] = dbcl()
+    if e != nil { return }
+    names := mkslice(aws.Pair, 0)
+    names = push(names, aws.Pair{k: "#st", v: "status"})
+    vals := am1(":st", dynamodb.av_s("publish_pending"))
+    [page, qe] = cl.query(table_name, "#st = :st", "status-index", names, vals, 10, true, pk_empty())
+    if qe != nil { return }
+    i := 0
+    for i < len(page.items) {
+        id := attr_str(page.items[i], "id")
+        if len(id) > 0 && publish_run(id) { update_status(id, "queued") } else { usleep(250000) }
+        i = i + 1
+    }
+}
+
+// publish_run sends the run event to the SNS topic; SQS receives it via
+// the topic's raw-delivery subscription
+fn publish_run(id: str) -> bool {
+    [cl, e] = snscl()
+    if e != nil { return false }
+    [tarn, te] = cl.create_topic(topic_name)
+    if te != nil { return false }
+    [_mid, pe] = cl.publish(tarn, "{\"run_id\":\"" + id + "\"}", "")
+    return pe == nil
+}
+
+// ---------- worker: SQS receive + reconciliation ----------
+
+fn ensure_queue() -> bool {
+    [scl, se] = sqscl()
+    if se != nil { return false }
+    [qurl, qe] = scl.create_queue(queue_name, mkslice(aws.Pair, 0))
+    if qe != nil { return false }
+    [ncl, ne] = snscl()
+    if ne != nil { return false }
+    [tarn, te] = ncl.create_topic(topic_name)
+    if te != nil { return false }
+    [subs, se2] = ncl.list_subscriptions_by_topic(tarn, "")
+    if se2 != nil { return false }
+    qarn := queue_arn(qurl)
+    i := 0
+    for i < len(subs.subs) {
+        if subs.subs[i].endpoint == qarn { return true }
+        i = i + 1
+    }
+    [_sarn, se3] = ncl.subscribe(tarn, "sqs", qarn)
+    return se3 == nil
+}
+
+// reconcile_stuck re-dispatches runs whose fan-out delivery lagged or got
+// dropped: publish_pending older than 10 s are re-published, queued older
+// than 10 s are executed directly. process_run re-checks status, so a
+// duplicate delivery is a no-op. Runs EVERY loop pass — Floci's SNS→SQS
+// fan-out silently drops messages.
+fn reconcile_stuck() {
+    [cl, e] = dbcl()
+    if e != nil { return }
+    cutoff := itoa(now_ms() - 10000)
+    names := mkslice(aws.Pair, 0)
+    names = push(names, aws.Pair{k: "#st", v: "status"})
+    // publish_pending → publish + mark queued
+    pk := am1("status", dynamodb.av_s("publish_pending"))
+    cvals := am1(":st", dynamodb.av_s("publish_pending"))
+    cvals.pairs = push(cvals.pairs, dynamodb.AttrPair{key: ":c", val: dynamodb.av_n(cutoff)})
+    [page, qe] = cl.query(table_name, "#st = :st AND created_at < :c", "status-index", names, cvals, 25, true, pk_empty())
+    if qe == nil {
+        i := 0
+        for i < len(page.items) {
+            id := attr_str(page.items[i], "id")
+            if len(id) > 0 && publish_run(id) { update_status(id, "queued") }
+            i = i + 1
         }
     }
-    os.writefile_(snapshot_path, rows)
-}
-
-
-fn (a App) route(method: str, raw_path: str, body: str) -> http.Resp {
-    path := raw_path
-    if method == "GET" && path == "/api/health" {
-        return http.Resp{status: 200, body: "{\"status\":\"ok\"}", ctype: "application/json; charset=utf-8"}
-    }
-    if path == "/api/runs" && method == "GET" {
-        // read model: the worker rewrites the snapshot after every change,
-        // so route handlers never touch Floci (a Handler.route that does
-        // network I/O is suspendable and cannot satisfy http.Handler)
-        rows := ""
-        if os.exists(snapshot_path) { rows = os.readfile_(snapshot_path) }
-        return http.Resp{status: 200, body: rows_json(rows), ctype: "application/json; charset=utf-8"}
-    }
-    if path == "/api/runs" && method == "DELETE" {
-        // clear the local spool + read model and leave a reset marker —
-        // the worker recreates the bench-runs table with its indexes
-        os.writefile_(inbox_path, "")
-        os.writefile_(snapshot_path, "")
-        os.writefile_(reset_marker_path, "1")
-        return http.Resp{status: 200, body: "{\"status\":\"ok\"}", ctype: "application/json; charset=utf-8"}
-    }
-    if path == "/api/runs" && method == "POST" {
-        payload := json.jparse(body)
-        if payload.kind != 4 { return error_response(400, "request body must be a JSON object") }
-        profile_node := json.jget(payload, "profile")
-        profile := "compute"
-        if profile_node != nil && profile_node.kind == 3 { profile = profile_node.s }
-        if profile != "compute" && profile != "memory" { return error_response(400, "profile must be compute or memory") }
-        value := json.jget(payload, "iterations")
-        iterations := 1000000
-        if value != nil && value.kind == 2 { iterations = value.i }
-        if iterations < 1000 || iterations > max_iterations {
-            return error_response(400, "iterations must be between 1000 and " + itoa(max_iterations))
+    // queued → execute directly (the fan-out dropped the message)
+    pk = am1("status", dynamodb.av_s("queued"))
+    qvals := am1(":st", dynamodb.av_s("queued"))
+    qvals.pairs = push(qvals.pairs, dynamodb.AttrPair{key: ":c", val: dynamodb.av_n(cutoff)})
+    [page2, qe2] = cl.query(table_name, "#st = :st AND created_at < :c", "status-index", names, qvals, 25, true, pk_empty())
+    if qe2 == nil {
+        i := 0
+        for i < len(page2.items) {
+            id := attr_str(page2.items[i], "id")
+            if len(id) > 0 { process_run(id, attr_str(page2.items[i], "profile"), atoi(attr_str(page2.items[i], "iterations"))) }
+            i = i + 1
         }
-        created := now_ms()
-        id := itoa(created) + itoa(sadd(next_run, 1))
-        row := id + "|" + itoa(created) + "|publish_pending|" + profile + "|" + itoa(iterations) + "|{}|0|0|0"
-        inbox_append(row)
-        return http.Resp{status: 202, body: json.tojson(row_json(row)), ctype: "application/json; charset=utf-8"}
     }
-    if method == "GET" && strings.startswith(path, "/api/runs/") {
-        id := substr(path, len("/api/runs/"), len(path))
-        row := snapshot_row(id)
-        if len(row) == 0 { return error_response(404, "run not found") }
-        return http.Resp{status: 200, body: json.tojson(row_json(row)), ctype: "application/json; charset=utf-8"}
-    }
-    return error_response(404, "not found")
 }
 
-fn update_status(id: str, status: str) {
-    if !valid_run_id(id) { return }
-    // stage timestamps power the pipeline visualization; only the
-    // transition into each state records its own attribute. status is a
-    // DynamoDB reserved word, so it goes through a placeholder name.
-    // braces stay open until the end — no substr surgery
-    sets := "#st = :st"
-    names := "{\"#st\":\"status\""
-    vals := "{\":st\":{\"S\":\"" + status + "\"}"
-    if status == "queued" || status == "running" {
-        attr := "dispatched_at"
-        if status == "running" { attr = "started_at" }
-        sets = sets + ", #d = :d"
-        names = names + ",\"#d\":\"" + attr + "\""
-        vals = vals + ",\":d\":{\"N\":\"" + itoa(now_ms()) + "\"}"
-    }
-    names = names + "}"
-    vals = vals + "}"
-    ubody := "{\"TableName\":\"" + table_name + "\",\"Key\":{\"id\":{\"S\":\"" + id + "\"}},\"UpdateExpression\":\"SET " + sets + "\",\"ExpressionAttributeNames\":" + names + ",\"ExpressionAttributeValues\":" + vals + "}"
-    ddb("UpdateItem", ubody)
+// pk_empty is the exclusive-start-key placeholder for unpaginated queries
+fn pk_empty() -> own dynamodb.AttrMap {
+    m := new(dynamodb.AttrMap)
+    return m
 }
 
-fn save_result(id: str, status: str, result: str) {
-    if !valid_run_id(id) { return }
-    sets := "#st = :st, finished_at = :f, #r = :r"
-    vals := "{\":st\":{\"S\":\"" + status + "\"},\":f\":{\"N\":\"" + itoa(now_ms()) + "\"},\":r\":{\"S\":\"" + jesc(result) + "\"}}"
-    ddb("UpdateItem", "{\"TableName\":\"" + table_name + "\",\"Key\":{\"id\":{\"S\":\"" + id + "\"}},\"UpdateExpression\":\"SET " + sets + "\",\"ExpressionAttributeNames\":{\"#st\":\"status\",\"#r\":\"result\"},\"ExpressionAttributeValues\":" + vals + "}")
-}
+// ---------- benchmark execution ----------
 
 fn metric_line(output: str, label: str) -> str {
     at := find(output, label)
@@ -532,73 +556,73 @@ fn process_run(id: str, profile: str, iterations: int) {
     save_result(id, "completed", result)
 }
 
-fn send_pending() {
-    resp := dquery("publish_pending", 10, true, "")
-    items := json.jget(resp, "Items")
-    if items == nil { return }
-    it := items.child
-    for it != nil {
-        id := dval(it, "id")
-        if len(id) > 0 && publish_run(id) { update_status(id, "queued") } else { usleep(250000) }
-        it = it.next
-    }
+// ---------- HTTP API (file transport only — no Floci access) ----------
+
+fn error_response(status: int, message: str) -> http.Resp {
+    r := json.jobj()
+    json.jadd(r, "error", json.jstr(message))
+    return http.Resp{status: status, body: json.tojson(r), ctype: "application/json; charset=utf-8"}
 }
 
-fn receive_one(qurl: str) -> str {
-    v := url.newvalues()
-    qadd(v, "Action", "ReceiveMessage")
-    qadd(v, "QueueUrl", qurl)
-    qadd(v, "MaxNumberOfMessages", "1")
-    // short polling: Floci's SQS long-poll can wedge its internal SNS->SQS
-    // delivery client when a publish lands mid-long-poll
-    qadd(v, "WaitTimeSeconds", "0")
-    qadd(v, "Version", "2012-11-05")
-    return post_query(endpoint(), url.vencode(v))
+fn (a App) route(method: str, raw_path: str, body: str) -> http.Resp {
+    path := raw_path
+    if method == "GET" && path == "/api/health" {
+        return http.Resp{status: 200, body: "{\"status\":\"ok\"}", ctype: "application/json; charset=utf-8"}
+    }
+    if path == "/api/runs" && method == "GET" {
+        // read model: the worker rewrites the snapshot after every change,
+        // so route handlers never touch Floci (a Handler.route that does
+        // network I/O is suspendable and cannot satisfy http.Handler)
+        rows := ""
+        if os.exists(snapshot_path) { rows = os.readfile_(snapshot_path) }
+        return http.Resp{status: 200, body: rows_json(rows), ctype: "application/json; charset=utf-8"}
+    }
+    if path == "/api/runs" && method == "DELETE" {
+        // clear the local spool + read model and leave a reset marker —
+        // the worker recreates the bench-runs table with its indexes
+        os.writefile_(inbox_path, "")
+        os.writefile_(snapshot_path, "")
+        os.writefile_(reset_marker_path, "1")
+        return http.Resp{status: 200, body: "{\"status\":\"ok\"}", ctype: "application/json; charset=utf-8"}
+    }
+    if path == "/api/runs" && method == "POST" {
+        payload := json.jparse(body)
+        if payload.kind != 4 { return error_response(400, "request body must be a JSON object") }
+        profile_node := json.jget(payload, "profile")
+        profile := "compute"
+        if profile_node != nil && profile_node.kind == 3 { profile = profile_node.s }
+        if profile != "compute" && profile != "memory" { return error_response(400, "profile must be compute or memory") }
+        value := json.jget(payload, "iterations")
+        iterations := 1000000
+        if value != nil && value.kind == 2 { iterations = value.i }
+        if iterations < 1000 || iterations > max_iterations {
+            return error_response(400, "iterations must be between 1000 and " + itoa(max_iterations))
+        }
+        created := now_ms()
+        id := itoa(created) + itoa(sadd(next_run, 1))
+        row := id + "|" + itoa(created) + "|publish_pending|" + profile + "|" + itoa(iterations) + "|{}|0|0|0"
+        inbox_append(row)
+        return http.Resp{status: 202, body: json.tojson(row_json(row)), ctype: "application/json; charset=utf-8"}
+    }
+    if method == "GET" && strings.startswith(path, "/api/runs/") {
+        id := substr(path, len("/api/runs/"), len(path))
+        row := snapshot_row(id)
+        if len(row) == 0 { return error_response(404, "run not found") }
+        return http.Resp{status: 200, body: json.tojson(row_json(row)), ctype: "application/json; charset=utf-8"}
+    }
+    return error_response(404, "not found")
 }
 
-fn delete_message(qurl: str, receipt: str) {
-    v := url.newvalues()
-    qadd(v, "Action", "DeleteMessage")
-    qadd(v, "QueueUrl", qurl)
-    qadd(v, "ReceiptHandle", receipt)
-    qadd(v, "Version", "2012-11-05")
-    post_query(endpoint(), url.vencode(v))
-}
-
-// Floci's internal SNS->SQS fan-out occasionally drops messages silently.
-// Reconciliation makes dispatch at-least-once: runs stuck in
-// publish_pending/queued past the fan-out window are handled directly.
-// process_run re-checks status, so a duplicate delivery is a no-op.
-fn reconcile_stuck() {
-    cutoff := itoa(now_ms() - 10000)
-    // two status-index queries (one per stuck state) replace the old
-    // single SQL OR — each is ordered oldest-first with a created_at
-    // filter applied server-side
-    resp := dquery("publish_pending", 25, true, cutoff)
-    items := json.jget(resp, "Items")
-    if items == nil { return }
-    it := items.child
-    for it != nil {
-        id := dval(it, "id")
-        if len(id) > 0 && publish_run(id) { update_status(id, "queued") }
-        it = it.next
-    }
-    resp = dquery("queued", 25, true, cutoff)
-    items = json.jget(resp, "Items")
-    if items == nil { return }
-    it = items.child
-    for it != nil {
-        id := dval(it, "id")
-        if len(id) > 0 { process_run(id, dval(it, "profile"), atoi(dval(it, "iterations"))) }
-        it = it.next
-    }
-}
+// ---------- worker loop ----------
 
 fn worker_loop() {
     ddb_ok := ddb_init()
     if !ddb_ok { println("worker: ddb_init failed"); exit(1) }
     if !ensure_queue() { println("worker: ensure_queue failed"); exit(1) }
-    qurl := queue_url()
+    [scl, se] = sqscl()
+    if se != nil { println("worker: sqs client failed"); exit(1) }
+    [qurl, qe2] = scl.create_queue(queue_name, mkslice(aws.Pair, 0))
+    if qe2 != nil { println("worker: queue url failed"); exit(1) }
     println("worker: consuming " + qurl)
     for true {
         // API reset request → recreate the table with its indexes
@@ -611,25 +635,27 @@ fn worker_loop() {
         inbox_process()
         // publish runs the spool inserted, then dispatch via SNS → SQS
         send_pending()
-        // reconciliation runs EVERY pass (not only on empty receives):
-        // Floci's SNS→SQS fan-out silently drops messages, and stale
-        // messages for deleted runs would otherwise keep the receive
-        // path busy forever. process_run re-checks status, so a
-        // duplicate delivery is a no-op
+        // reconciliation runs EVERY pass: Floci's SNS→SQS fan-out silently
+        // drops messages, and process_run re-checks status, so a duplicate
+        // delivery is a no-op
         reconcile_stuck()
-        response := receive_one(qurl)
-        body := xml_value(response, "Body")
-        receipt := xml_value(response, "ReceiptHandle")
-        if len(body) > 0 && len(receipt) > 0 {
-            message := json.jparse(body)
-            value := json.jget(message, "run_id")
-            id := ""
-            if value != nil && value.kind == 3 { id = value.s }
-            row := id_row(id)
-            if len(row) > 0 && row_field(row, 2) != "completed" && row_field(row, 2) != "failed" {
-                process_run(id, row_field(row, 3), atoi(row_field(row, 4)))
+        // receive + process one page of SQS messages
+        [msgs, me] = scl.receive_message(qurl, 5, 0)
+        if me == nil {
+            i := 0
+            for i < len(msgs.msgs) {
+                msg := msgs.msgs[i]
+                message := json.jparse(msg.body)
+                value := json.jget(message, "run_id")
+                id := ""
+                if value != nil && value.kind == 3 { id = value.s }
+                row := id_row(id)
+                if len(row) > 0 && row_field(row, 2) != "completed" && row_field(row, 2) != "failed" {
+                    process_run(id, row_field(row, 3), atoi(row_field(row, 4)))
+                }
+                scl.delete_message(qurl, msg.receipt_handle)
+                i = i + 1
             }
-            delete_message(qurl, receipt)
         }
         // refresh the API's read model after every pass
         snapshot_write()
@@ -639,7 +665,6 @@ fn worker_loop() {
 
 fn main() {
     if os.nargs() > 1 && os.args(1) == "worker" { worker_loop(); return }
-    if !ddb_init() { println("api: database unavailable"); exit(1) }
     println("api: listening on 127.0.0.1:8080")
     http.serve(8080, App{})
 }

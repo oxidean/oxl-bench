@@ -1,0 +1,348 @@
+package dynamodb
+
+// attrv — DynamoDB AttributeValue marshalling both directions over
+// std/encoding/json. Covers S/N/B/BOOL/NULL/SS/NS/M/L — the issue's
+// required set plus the same-family variants that cost nothing
+// (ADR-0018; BS stays out as rare and order-ambiguous).
+//
+// Payloads that carry aggregates are `own` — an arena slice parked
+// in a heap-bound enum is the documented B3 dangle trap. Reading a
+// value happens via match at the place it lives (free fns can't
+// re-borrow enum elements out of slices); traversal recurses through
+// the aggregate handles (own AttrMap / own []AttrV).
+import "std/slices"
+
+import "std/errors"
+
+import "std/encoding/json"
+
+import "std/encoding/base64"
+
+/// AttrV is a DynamoDB AttributeValue. N stays a str (AWS's wire
+/// contract is a number-in-a-string — callers own the precision
+/// question); B is raw bytes, base64'd on the wire; M/L recurse.
+enum AttrV {
+    S(str),
+    N(str),
+    B(own []byte),
+    Bool(bool),
+    Null,
+    SS(own []str),
+    NS(own []str),
+    M(own AttrMap),
+    L(own []AttrV),
+}
+
+/// AttrPair is one map member (item attribute or M member).
+struct AttrPair { key: str, val: AttrV }
+
+/// AttrMap is an item or M payload — ordered key/value pairs.
+struct AttrMap { pairs: []AttrPair }
+
+/// av_s .. av_l are the constructor spellings that keep the own-
+/// payload plumbing out of call sites; slice args are cloned
+/// heap-side.
+fn av_s(v: str) -> AttrV {
+    return AttrV.S(v)
+}
+
+fn av_n(v: str) -> AttrV {
+    return AttrV.N(v)
+}
+
+fn av_b(v: []byte) -> AttrV {
+    return AttrV.B(slices.clone(v))
+}
+
+fn av_bool(v: bool) -> AttrV {
+    return AttrV.Bool(v)
+}
+
+fn av_null() -> AttrV {
+    return AttrV.Null
+}
+
+fn av_ss(v: []str) -> AttrV {
+    return AttrV.SS(slices.clone(v))
+}
+
+fn av_ns(v: []str) -> AttrV {
+    return AttrV.NS(slices.clone(v))
+}
+
+fn av_m(m: own AttrMap) -> AttrV {
+    return AttrV.M(m)
+}
+
+fn av_l(v: []AttrV) -> AttrV {
+    return AttrV.L(slices.clone(v))
+}
+
+/// av_keyed builds an AttrMap from parallel key/value slices — the
+/// ergonomic shape for PutItem items and expression values.
+fn av_keyed(keys: []str, vals: []AttrV) -> own AttrMap {
+    m := new(AttrMap)
+    m.pairs = mkslice(AttrPair, 0)
+    i := 0
+    for i < len(keys) && i < len(vals) {
+        m.pairs = push(m.pairs, AttrPair{key: keys[i], val: vals[i]})
+        i = i + 1
+    }
+    return m
+}
+
+/// wrap1 renders {"<tag>": payload} — every AttrV marshals as a
+/// single-member object.
+fn wrap1(tag: str, payload: own json.Json) -> own json.Json {
+    o := json.jobj()
+    json.jadd(o, tag, payload)
+    return o
+}
+
+/// list_json renders an L payload's item array.
+fn list_json(l: ref []AttrV) -> own json.Json {
+    a := json.jarr()
+    i := 0
+    for i < len(l) {
+        match l[i] {
+            AttrV.S(s) => {
+                json.jadd(a, "", wrap1("S", json.jstr(s)))
+            }
+            AttrV.N(n) => {
+                json.jadd(a, "", wrap1("N", json.jstr(n)))
+            }
+            AttrV.B(b) => {
+                json.jadd(a, "", wrap1("B", json.jstr(base64.encode(b))))
+            }
+            AttrV.Bool(b) => {
+                json.jadd(a, "", wrap1("BOOL", json.jbool(b)))
+            }
+            AttrV.Null => {
+                json.jadd(a, "", wrap1("NULL", json.jbool(true)))
+            }
+            AttrV.SS(ss) => {
+                sa := json.jarr()
+                j := 0
+                for j < len(ss) {
+                    json.jadd(sa, "", json.jstr(ss[j]))
+                    j = j + 1
+                }
+                json.jadd(a, "", wrap1("SS", sa))
+            }
+            AttrV.NS(ns) => {
+                na := json.jarr()
+                j := 0
+                for j < len(ns) {
+                    json.jadd(na, "", json.jstr(ns[j]))
+                    j = j + 1
+                }
+                json.jadd(a, "", wrap1("NS", na))
+            }
+            AttrV.M(mm) => {
+                json.jadd(a, "", wrap1("M", item_to_json(mm)))
+            }
+            AttrV.L(ll) => {
+                json.jadd(a, "", wrap1("L", list_json(ll)))
+            }
+            _ => {
+            }
+        }
+        i = i + 1
+    }
+    return a
+}
+
+/// item_to_json renders an AttrMap as a plain Json object — the
+/// top-level item shape and the M payload share it.
+fn item_to_json(m: ref AttrMap) -> own json.Json {
+    o := json.jobj()
+    i := 0
+    for i < len(m.pairs) {
+        k := m.pairs[i].key
+        match m.pairs[i].val {
+            AttrV.S(s) => {
+                json.jadd(o, k, wrap1("S", json.jstr(s)))
+            }
+            AttrV.N(n) => {
+                json.jadd(o, k, wrap1("N", json.jstr(n)))
+            }
+            AttrV.B(b) => {
+                json.jadd(o, k, wrap1("B", json.jstr(base64.encode(b))))
+            }
+            AttrV.Bool(b) => {
+                json.jadd(o, k, wrap1("BOOL", json.jbool(b)))
+            }
+            AttrV.Null => {
+                json.jadd(o, k, wrap1("NULL", json.jbool(true)))
+            }
+            AttrV.SS(ss) => {
+                sa := json.jarr()
+                j := 0
+                for j < len(ss) {
+                    json.jadd(sa, "", json.jstr(ss[j]))
+                    j = j + 1
+                }
+                json.jadd(o, k, wrap1("SS", sa))
+            }
+            AttrV.NS(ns) => {
+                na := json.jarr()
+                j := 0
+                for j < len(ns) {
+                    json.jadd(na, "", json.jstr(ns[j]))
+                    j = j + 1
+                }
+                json.jadd(o, k, wrap1("NS", na))
+            }
+            AttrV.M(mm) => {
+                json.jadd(o, k, wrap1("M", item_to_json(mm)))
+            }
+            AttrV.L(ll) => {
+                json.jadd(o, k, wrap1("L", list_json(ll)))
+            }
+            _ => {
+            }
+        }
+        i = i + 1
+    }
+    return o
+}
+
+/// av_marshal renders a standalone AttrV (consumes it — request
+/// building always marshals freshly-built trees).
+fn av_marshal(v: AttrV) -> own json.Json {
+    match v {
+        AttrV.S(s) => {
+            return wrap1("S", json.jstr(s))
+        }
+        AttrV.N(n) => {
+            return wrap1("N", json.jstr(n))
+        }
+        AttrV.B(b) => {
+            return wrap1("B", json.jstr(base64.encode(b)))
+        }
+        AttrV.Bool(b) => {
+            return wrap1("BOOL", json.jbool(b))
+        }
+        AttrV.Null => {
+            return wrap1("NULL", json.jbool(true))
+        }
+        AttrV.SS(ss) => {
+            sa := json.jarr()
+            i := 0
+            for i < len(ss) {
+                json.jadd(sa, "", json.jstr(ss[i]))
+                i = i + 1
+            }
+            return wrap1("SS", sa)
+        }
+        AttrV.NS(ns) => {
+            na := json.jarr()
+            i := 0
+            for i < len(ns) {
+                json.jadd(na, "", json.jstr(ns[i]))
+                i = i + 1
+            }
+            return wrap1("NS", na)
+        }
+        AttrV.M(mm) => {
+            return wrap1("M", item_to_json(mm))
+        }
+        AttrV.L(ll) => {
+            return wrap1("L", list_json(ll))
+        }
+        _ => {
+            return wrap1("NULL", json.jbool(true))
+        }
+    }
+}
+
+/// list_unjson reads an L payload's element array.
+fn list_unjson(m: ref json.Json) -> [AttrV, err] {
+    l := mkslice(AttrV, 0)
+    e := m.child
+    for e != nil {
+        [v, ve] = av_unmarshal(e)
+        if ve != nil {
+            return AttrV.Null, ve
+        }
+        l = push(l, v)
+        e = e.next
+    }
+    return AttrV.L(slices.clone(l)), nil
+}
+
+/// av_unmarshal reads a {"S":"x"}-shaped Json node back into AttrV —
+/// the node is an object whose single member's key names the kind.
+fn av_unmarshal(j: ref json.Json) -> [AttrV, err] {
+    if j == nil || j.child == nil {
+        return AttrV.Null, errors.new("dynamodb: attrv: not an attribute value")
+    }
+    m := j.child
+    k := m.key
+    if k == "S" {
+        return AttrV.S(m.s), nil
+    }
+    if k == "N" {
+        return AttrV.N(m.s), nil
+    }
+    if k == "B" {
+        [b, be] = base64.decode(m.s)
+        if be != nil {
+            return AttrV.Null, be
+        }
+        return AttrV.B(b), nil
+    }
+    if k == "BOOL" {
+        return AttrV.Bool(m.b), nil
+    }
+    if k == "NULL" {
+        return AttrV.Null, nil
+    }
+    if k == "SS" {
+        ss := mkslice(str, 0)
+        e := m.child
+        for e != nil {
+            ss = push(ss, e.s)
+            e = e.next
+        }
+        return AttrV.SS(slices.clone(ss)), nil
+    }
+    if k == "NS" {
+        ns := mkslice(str, 0)
+        e := m.child
+        for e != nil {
+            ns = push(ns, e.s)
+            e = e.next
+        }
+        return AttrV.NS(slices.clone(ns)), nil
+    }
+    if k == "M" {
+        [mp, me] = item_from_json(m)
+        if me != nil {
+            return AttrV.Null, me
+        }
+        return AttrV.M(new(mp)), nil
+    }
+    if k == "L" {
+        return list_unjson(m)
+    }
+    return AttrV.Null, errors.new("dynamodb: attrv: unknown kind " + k)
+}
+
+/// item_from_json reads a plain Json object into an AttrMap.
+fn item_from_json(j: ref json.Json) -> [AttrMap, err] {
+    out := AttrMap{pairs: mkslice(AttrPair, 0)}
+    if j == nil {
+        return out, errors.new("dynamodb: attrv: nil item")
+    }
+    m := j.child
+    for m != nil {
+        [v, ve] = av_unmarshal(m)
+        if ve != nil {
+            return out, ve
+        }
+        out.pairs = push(out.pairs, AttrPair{key: m.key, val: v})
+        m = m.next
+    }
+    return out, nil
+}

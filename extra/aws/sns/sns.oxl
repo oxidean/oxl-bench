@@ -1,0 +1,108 @@
+package sns
+
+// extra/aws/sns — SNS over the AWS query protocol (version
+// 2010-03-31). First-cut scope per issue #300: CreateTopic, Publish,
+// Subscribe, ListSubscriptionsByTopic.
+import "github.com/oxidean/oxl/extra/aws"
+
+/// VERSION is the SNS query-API version sent with every call.
+let VERSION = "2010-03-31"
+
+/// Client wraps a resolved aws.Sess — build it with new_client(cfg)
+/// (which resolves the credential chain eagerly) or new_sess(s) when
+/// the caller already holds a session (e.g. a test seam).
+struct Client { s: own aws.Sess }
+
+/// new_client resolves credentials (static > env > shared file)
+/// and returns the client; err when no source answers.
+fn new_client(cfg: aws.Config) -> [own Client, err] {
+    [s, e] = aws.new_session(cfg)
+    if e != nil {
+        let none: own Client = nil
+        return none, e
+    }
+    c := new(Client)
+    c.s = s
+    return c, nil
+}
+
+/// new_sess wraps an existing session — the transport-test seam.
+fn new_sess(s: own aws.Sess) -> own Client {
+    c := new(Client)
+    c.s = s
+    return c
+}
+
+/// create_topic returns the new topic's ARN (idempotent on AWS).
+fn (c ref Client) create_topic(name: str) -> [str, err] {
+    ps := mkslice(aws.Pair, 0)
+    ps = push(ps, aws.Pair{k: "Name", v: name})
+    [body, e] = c.s.query_call("sns", "CreateTopic", VERSION, ps)
+    if e != nil {
+        return "", e
+    }
+    return aws.xml_unescape(aws.xtag(body, "TopicArn")), nil
+}
+
+/// publish posts message to topic_arn with an optional subject
+/// ("" omits it); returns the MessageId.
+fn (c ref Client) publish(topic_arn: str, message: str, subject: str) -> [str, err] {
+    ps := mkslice(aws.Pair, 0)
+    ps = push(ps, aws.Pair{k: "TopicArn", v: topic_arn})
+    ps = push(ps, aws.Pair{k: "Message", v: message})
+    if len(subject) > 0 {
+        ps = push(ps, aws.Pair{k: "Subject", v: subject})
+    }
+    [body, e] = c.s.query_call("sns", "Publish", VERSION, ps)
+    if e != nil {
+        return "", e
+    }
+    return aws.xml_unescape(aws.xtag(body, "MessageId")), nil
+}
+
+/// subscribe registers endpoint under protocol ("sqs", "lambda",
+/// "https", ...) on topic_arn; returns the subscription ARN (which may
+/// be "pending confirmation" for some protocols).
+fn (c ref Client) subscribe(topic_arn: str, protocol: str, endpoint: str) -> [str, err] {
+    ps := mkslice(aws.Pair, 0)
+    ps = push(ps, aws.Pair{k: "TopicArn", v: topic_arn})
+    ps = push(ps, aws.Pair{k: "Protocol", v: protocol})
+    ps = push(ps, aws.Pair{k: "Endpoint", v: endpoint})
+    [body, e] = c.s.query_call("sns", "Subscribe", VERSION, ps)
+    if e != nil {
+        return "", e
+    }
+    return aws.xml_unescape(aws.xtag(body, "SubscriptionArn")), nil
+}
+
+/// Sub is one subscription entry from list_subscriptions_by_topic.
+struct Sub { arn: str, owner: str, protocol: str, endpoint: str }
+
+/// Subs is the page result: the subscriptions plus next_token for the
+/// follow-up call ("" when exhausted).
+struct Subs { subs: []Sub, next_token: str }
+
+/// list_subscriptions_by_topic pages a topic's subscriptions;
+/// next_token "" starts the walk.
+fn (c ref Client) list_subscriptions_by_topic(topic_arn: str, next_token: str) -> [Subs, err] {
+    bad := Subs{subs: mkslice(Sub, 0), next_token: ""}
+    ps := mkslice(aws.Pair, 0)
+    ps = push(ps, aws.Pair{k: "TopicArn", v: topic_arn})
+    if len(next_token) > 0 {
+        ps = push(ps, aws.Pair{k: "NextToken", v: next_token})
+    }
+    [body, e] = c.s.query_call("sns", "ListSubscriptionsByTopic", VERSION, ps)
+    if e != nil {
+        return bad, e
+    }
+    out := Subs{subs: mkslice(Sub, 0), next_token: aws.xml_unescape(aws.xtag(body, "NextToken"))}
+    blocks := aws.xblocks(body, "member")
+    i := 0
+    for i < len(blocks) {
+        b := blocks[i]
+        s := Sub{arn: aws.xml_unescape(aws.xtag(b, "SubscriptionArn")), owner: aws.xml_unescape(aws.xtag(b, "Owner")), protocol: aws.xml_unescape(aws.xtag(b, "Protocol")), endpoint: aws.xml_unescape(aws.xtag(b, "Endpoint"))}
+        out.subs = push(out.subs, s)
+        i = i + 1
+    }
+    return out, nil
+}

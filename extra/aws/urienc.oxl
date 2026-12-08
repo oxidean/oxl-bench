@@ -1,0 +1,66 @@
+package aws
+
+// urienc — AWS SigV4 URI encoding: every byte except the RFC 3986
+// unreserved set (A-Z a-z 0-9 - _ . ~) becomes %XX with uppercase
+// hex. This is deliberately NOT std/net/url.queryescape — that one
+// follows HTML form rules; the canonical request demands the
+// stricter set.
+fn is_unreserved(c: int) -> bool {
+    if c >= 65 && c <= 90 {
+        return true
+    }
+    if c >= 97 && c <= 122 {
+        return true
+    }
+    if c >= 48 && c <= 57 {
+        return true
+    }
+    return c == 45 || c == 95 || c == 46 || c == 126
+}
+
+/// uri_encode percent-encodes s per the SigV4 rule.
+fn uri_encode(s: str) -> str {
+    hexd := "0123456789ABCDEF"
+    out := ""
+    i := 0
+    for i < len(s) {
+        c := byteat(s, i)
+        if is_unreserved(c) {
+            out = out + substr(s, i, i + 1)
+        } else {
+            out = out + "%" + substr(hexd, c / 16, c / 16 + 1) + substr(hexd, c % 16, c % 16 + 1)
+        }
+        i = i + 1
+    }
+    return out
+}
+
+/// encode_path applies uri_encode segment-wise — "/" is preserved as
+/// the delimiter, never encoded.
+fn encode_path(path: str) -> str {
+    if len(path) == 0 {
+        return "/"
+    }
+    out := ""
+    i := 0
+    n := len(path)
+    for i < n {
+        c := byteat(path, i)
+        if c == 47 {
+            out = out + "/"
+        } else {
+            // consume the segment up to the next '/'
+            j := i
+            for j < n && byteat(path, j) != 47 {
+                j = j + 1
+            }
+            out = out + uri_encode(substr(path, i, j))
+            i = j - 1
+        }
+        i = i + 1
+    }
+    if len(out) == 0 {
+        return "/"
+    }
+    return out
+}

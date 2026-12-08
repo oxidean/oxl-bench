@@ -1,0 +1,267 @@
+package aws
+
+// sigv4 — AWS Signature Version 4 signing over std/crypto (hmac +
+// sha256 + hex). Implements the documented algorithm end to end:
+// canonical request -> string to sign -> derived signing key ->
+// hex HMAC signature -> Authorization header.
+//
+// The signing clock is injected (now_unix param) so the derivation is
+// reproducible — the suite signs fixed vectors (AWS's published
+// post-vanilla suite shape, secrets AKIDEXAMPLE/wJalrXUtnFEMI…).
+import "std/strings"
+
+import "std/sort"
+
+import "std/crypto/hmac"
+
+import "std/crypto/sha256"
+
+import "std/encoding/hex"
+
+import "std/net/http"
+
+import "std/net/url"
+
+/// lwr lowercases ASCII — header names canonicalize lowercase.
+fn lwr(s: str) -> str {
+    b := s as []byte
+    out := mkslice(byte, len(s))
+    i := 0
+    for i < len(s) {
+        c := b[i]
+        if c >= 65 && c <= 90 {
+            c = c + 32
+        }
+        out[i] = c
+        i = i + 1
+    }
+    return out as str
+}
+
+/// minify_hdr trims edge whitespace and collapses interior runs of
+/// spaces/tabs to a single space (outside quotes) — the canonical
+/// header-value rule.
+fn minify_hdr(v: str) -> str {
+    t := strings.trim(v)
+    out := ""
+    inq := false
+    pending := false
+    i := 0
+    for i < len(t) {
+        c := byteat(t, i)
+        if c == 34 {
+            inq = !inq
+        }
+        if !inq && (c == 32 || c == 9) {
+            pending = true
+            i = i + 1
+            continue
+        }
+        if pending {
+            out = out + " "
+            pending = false
+        }
+        out = out + substr(t, i, i + 1)
+        i = i + 1
+    }
+    return out
+}
+
+/// pair_lt orders Pairs by k then v — canonical header and canonical
+/// query sorting both use it.
+fn pair_lt(a: Pair, b: Pair) -> bool {
+    if a.k == b.k {
+        return a.v < b.v
+    }
+    return a.k < b.k
+}
+
+/// canonical_query sorts a raw query string's params by encoded name
+/// then encoded value and re-joins — the request-target's query leg.
+fn canonical_query(q: str) -> str {
+    if len(q) == 0 {
+        return ""
+    }
+    parts := strings.split(q, "&")
+    ps := mkslice(Pair, 0)
+    cur := parts
+    for cur != nil {
+        p := cur.v
+        cur = cur.next
+        if len(p) == 0 {
+            continue
+        }
+        eq := find(p, "=")
+        raw_k := p
+        raw_v := ""
+        if eq >= 0 {
+            raw_k = substr(p, 0, eq)
+            raw_v = substr(p, eq + 1, len(p))
+        }
+        // params may arrive pre-encoded — decode once before the
+        // SigV4 encode or %XX double-encodes into a signature the
+        // wire request-target never matches
+        [dk, e1] = url.queryunescape(raw_k)
+        if e1 != nil {
+            dk = raw_k
+        }
+        [dv, e2] = url.queryunescape(raw_v)
+        if e2 != nil {
+            dv = raw_v
+        }
+        ps = push(ps, Pair{k: uri_encode(dk), v: uri_encode(dv)})
+    }
+    sort.sortfn(ps, pair_lt)
+    out := ""
+    i := 0
+    for i < len(ps) {
+        if i > 0 {
+            out = out + "&"
+        }
+        out = out + ps[i].k + "=" + ps[i].v
+        i = i + 1
+    }
+    return out
+}
+
+/// CanonH carries the canonical-headers block and the signed-header
+/// list out of canon_headers (multi-returns are [T, err] only).
+struct CanonH { block: str, signed: str }
+
+/// client_managed_header mirrors http.Client's managed set — the
+/// client owns these names on the wire, so a signed caller copy
+/// diverges the signature from what AWS sees.
+fn client_managed_header(n: str) -> bool {
+    return n == "connection" || n == "content-length" || n == "transfer-encoding" || n == "keep-alive" || n == "upgrade" || n == "te" || n == "trailer" || n == "proxy-authorization" || n == "proxy-connection"
+}
+
+/// canon_headers produces the canonical-headers block plus the signed
+/// header list. `host` (the URL authority) is folded in here — the
+/// http client owns the wire Host header, but SigV4 still signs it.
+fn canon_headers(host: str, headers: []http.Header) -> CanonH {
+    ps := mkslice(Pair, 0)
+    ps = push(ps, Pair{k: "host", v: host})
+    i := 0
+    for i < len(headers) {
+        n := lwr(strings.trim(headers[i].name))
+        // caller-supplied managed names never sign — the client owns
+        // them on the wire
+        if n != "host" && !client_managed_header(n) {
+            ps = push(ps, Pair{k: n, v: minify_hdr(headers[i].value)})
+        }
+        i = i + 1
+    }
+    sort.sortfn(ps, pair_lt)
+    // fold same-name headers into one comma-joined value — AWS
+    // canonicalizes a unique-name list
+    ded := mkslice(Pair, 0)
+    i = 0
+    for i < len(ps) {
+        p := ps[i]
+        for i + 1 < len(ps) && ps[i + 1].k == p.k {
+            p.v = p.v + "," + ps[i + 1].v
+            i = i + 1
+        }
+        ded = push(ded, p)
+        i = i + 1
+    }
+    block := ""
+    signed := ""
+    i = 0
+    for i < len(ded) {
+        block = block + ded[i].k + ":" + ded[i].v + "\n"
+        if i > 0 {
+            signed = signed + ";"
+        }
+        signed = signed + ded[i].k
+        i = i + 1
+    }
+    return CanonH{block: block, signed: signed}
+}
+
+/// sha256_hex is the hex digest helper used twice per signature.
+fn sha256_hex(s: str) -> str {
+    return sha256.hexdigest(s as []byte)
+}
+
+/// hexof renders bytes as lowercase hex — a small convenience over
+/// hex.encode for the own-slice returns hmac_sha256 produces.
+fn hexof(b: []byte) -> str {
+    return hex.encode(b)
+}
+
+/// hmac_sha256 one-shots HMAC-SHA256 — the four-round key derivation
+/// and the final signature both use it.
+fn hmac_sha256(key: []byte, msg: str) -> own []byte {
+    h := hmac.new(sha256.new, key)
+    [wn, we] = h.write(msg as []byte)
+    return h.sum(nil)
+}
+
+/// hmac_sha256_hex is the same with a hex digest out.
+fn hmac_sha256_hex(key: []byte, msg: str) -> str {
+    return hex.encode(hmac_sha256(key, msg))
+}
+
+/// signing_key runs the four-hop derivation:
+/// kDate = HMAC("AWS4"+secret, date); then region, service, and the
+/// aws4_request terminator.
+fn signing_key(secret: str, date: str, region: str, service: str) -> own []byte {
+    kd := hmac_sha256(("AWS4" + secret) as []byte, date)
+    kr := hmac_sha256(kd, region)
+    ks := hmac_sha256(kr, service)
+    return hmac_sha256(ks, "aws4_request")
+}
+
+/// canonical_request assembles the six-line canonical request:
+/// method, encoded path, sorted query, canonical headers, signed
+/// header list, payload hash.
+fn canonical_request(method: str, path: str, query: str, host: str, headers: []http.Header, body: str) -> str {
+    ch := canon_headers(host, headers)
+    return method + "\n" + encode_path(path) + "\n" + canonical_query(query) + "\n" + ch.block + "\n" + ch.signed + "\n" + sha256_hex(body)
+}
+
+/// string_to_sign is the four-line string HMAC'd at the end.
+fn string_to_sign(amzdate: str, cscope: str, canon: str) -> str {
+    return "AWS4-HMAC-SHA256\n" + amzdate + "\n" + cscope + "\n" + sha256_hex(canon)
+}
+
+/// sign_headers returns the headers to send: the caller's set plus
+/// x-amz-date, x-amz-security-token (when the creds carry a session
+/// token), and the computed authorization. `host` is NOT emitted —
+/// the http client manages it — but it participates in the signature
+/// (canon_headers folds it in from the URL).
+fn sign_headers(cred: Credentials, region: str, service: str, method: str, path: str, query: str, host: str, headers: []http.Header, body: str, now_epoch: int) -> []http.Header {
+    adate := amz_date(now_epoch)
+    sdate := scope_date(now_epoch)
+    with_date := mkslice(http.Header, len(headers) + 2)
+    i := 0
+    for i < len(headers) {
+        with_date[i] = headers[i]
+        i = i + 1
+    }
+    with_date[len(headers)] = http.Header{name: "x-amz-date", value: adate}
+    n := len(headers) + 1
+    if len(cred.session_token) > 0 {
+        with_date[n] = http.Header{name: "x-amz-security-token", value: cred.session_token}
+        n = n + 1
+    }
+    signed_in := with_date[0:n]
+    canon := canonical_request(method, path, query, host, signed_in, body)
+    cscope := sdate + "/" + region + "/" + service + "/aws4_request"
+    sts := string_to_sign(adate, cscope, canon)
+    key := signing_key(cred.secret_key, sdate, region, service)
+    sig := hex.encode(hmac_sha256(key, sts))
+    // the signed-header list is recomputed from canon_headers' sort —
+    // same call that produced the canonical block
+    signed_names := canon_headers(host, signed_in).signed
+    auth := "AWS4-HMAC-SHA256 Credential=" + cred.access_key + "/" + cscope + ", SignedHeaders=" + signed_names + ", Signature=" + sig
+    out := mkslice(http.Header, n + 1)
+    i = 0
+    for i < n {
+        out[i] = with_date[i]
+        i = i + 1
+    }
+    out[n] = http.Header{name: "authorization", value: auth}
+    return out
+}

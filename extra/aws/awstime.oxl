@@ -1,0 +1,73 @@
+package aws
+
+// awstime — civil-date conversion for SigV4 timestamps. std/time
+// exposes only unix()/unix_ms()/sleep_ms, so the YYYYMMDD'T'HHMMSS'Z'
+// shapes the signing algorithm needs are derived here. Pure functions
+// of unix seconds — deterministic vectors per the spec's test posture.
+//
+// The conversion is Hinnant's days-from-civil algorithm run backwards
+// (days since 1970-01-01 -> y/m/d), valid for any non-negative epoch
+// second — input is wall-clock Unix time so negatives never arise.
+
+/// pad2/pad4 zero-pad the date fields into fixed widths.
+fn pad2(v: int) -> str {
+    if v < 10 {
+        return "0" + itoa(v)
+    }
+    return itoa(v)
+}
+
+fn pad4(v: int) -> str {
+    s := itoa(v)
+    for len(s) < 4 {
+        s = "0" + s
+    }
+    return s
+}
+
+/// civil is one broken-down UTC instant.
+struct civil { y: int, mo: int, d: int, h: int, mi: int, s: int }
+
+/// to_civil splits unix seconds into a UTC civil time.
+fn to_civil(epoch: int) -> civil {
+    days := epoch / 86400
+    rem := epoch - days * 86400
+    h := rem / 3600
+    rem = rem - h * 3600
+    mi := rem / 60
+    se := rem - mi * 60
+    // days -> civil (Hinnant): shift epoch to 0000-03-01 so the leap
+    // day sits at an era boundary
+    z := days + 719468
+    era := z / 146097
+    doe := z - era * 146097
+    yoe := (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    y := yoe + era * 400
+    doy := doe - (365 * yoe + yoe / 4 - yoe / 100)
+    mp := (5 * doy + 2) / 153
+    d := doy - (153 * mp + 2) / 5 + 1
+    mo := mp
+    if mp < 10 {
+        mo = mp + 3
+    } else {
+        mo = mp - 9
+    }
+    if mo <= 2 {
+        y = y + 1
+    }
+    return civil{y: y, mo: mo, d: d, h: h, mi: mi, s: se}
+}
+
+/// amz_date renders unix as YYYYMMDD'T'HHMMSS'Z' — the x-amz-date
+/// header and the second line of the string to sign.
+fn amz_date(epoch: int) -> str {
+    c := to_civil(epoch)
+    return pad4(c.y) + pad2(c.mo) + pad2(c.d) + "T" + pad2(c.h) + pad2(c.mi) + pad2(c.s) + "Z"
+}
+
+/// scope_date renders unix as YYYYMMDD — the date leg of the
+/// credential scope.
+fn scope_date(epoch: int) -> str {
+    c := to_civil(epoch)
+    return pad4(c.y) + pad2(c.mo) + pad2(c.d)
+}

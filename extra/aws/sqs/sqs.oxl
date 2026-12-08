@@ -1,0 +1,150 @@
+package sqs
+
+// extra/aws/sqs — SQS over the AWS query protocol (version
+// 2012-11-05). First-cut scope per issue #300: CreateQueue,
+// SendMessage, ReceiveMessage, DeleteMessage, GetQueueAttributes.
+//
+// Queues are addressed by QueueUrl (what CreateQueue returns), never
+// by synthesized account paths — ADR-0018.
+import "github.com/oxidean/oxl/extra/aws"
+
+/// VERSION is the SQS query-API version sent with every call.
+let VERSION = "2012-11-05"
+
+/// Client wraps a resolved aws.Sess.
+struct Client { s: own aws.Sess }
+
+/// new_client resolves credentials (static > env > shared file)
+/// and returns the client; err when no source answers.
+fn new_client(cfg: aws.Config) -> [own Client, err] {
+    [s, e] = aws.new_session(cfg)
+    if e != nil {
+        let none: own Client = nil
+        return none, e
+    }
+    c := new(Client)
+    c.s = s
+    return c, nil
+}
+
+/// new_sess wraps an existing session — the transport-test seam.
+fn new_sess(s: own aws.Sess) -> own Client {
+    c := new(Client)
+    c.s = s
+    return c
+}
+
+/// create_queue returns the queue's URL. attrs are SQS queue
+/// attributes (e.g. Pair{k:"VisibilityTimeout", v:"30"}) encoded as
+/// the indexed Attribute.N.Name/.Value members.
+fn (c ref Client) create_queue(name: str, attrs: []aws.Pair) -> [str, err] {
+    ps := mkslice(aws.Pair, 0)
+    ps = push(ps, aws.Pair{k: "QueueName", v: name})
+    i := 0
+    for i < len(attrs) {
+        n := itoa(i + 1)
+        ps = push(ps, aws.Pair{k: "Attribute." + n + ".Name", v: attrs[i].k})
+        ps = push(ps, aws.Pair{k: "Attribute." + n + ".Value", v: attrs[i].v})
+        i = i + 1
+    }
+    [body, e] = c.s.query_call("sqs", "CreateQueue", VERSION, ps)
+    if e != nil {
+        return "", e
+    }
+    return aws.xml_unescape(aws.xtag(body, "QueueUrl")), nil
+}
+
+/// send_message posts body to queue_url; delay_seconds <= 0 omits the
+/// DelaySeconds param. Returns the MessageId.
+fn (c ref Client) send_message(queue_url: str, body: str, delay_seconds: int) -> [str, err] {
+    ps := mkslice(aws.Pair, 0)
+    ps = push(ps, aws.Pair{k: "QueueUrl", v: queue_url})
+    ps = push(ps, aws.Pair{k: "MessageBody", v: body})
+    if delay_seconds > 0 {
+        ps = push(ps, aws.Pair{k: "DelaySeconds", v: itoa(delay_seconds)})
+    }
+    [resp, e] = c.s.query_call("sqs", "SendMessage", VERSION, ps)
+    if e != nil {
+        return "", e
+    }
+    return aws.xml_unescape(aws.xtag(resp, "MessageId")), nil
+}
+
+/// Msg is one received message: id, receipt handle, body, and the
+/// service-computed body MD5.
+struct Msg { message_id: str, receipt_handle: str, body: str, md5: str }
+
+/// Msgs is the receive page — possibly empty on a short-poll miss.
+struct Msgs { msgs: []Msg }
+
+/// receive_message long/short-polls queue_url. max_messages is clamped
+/// to AWS's 1..10; wait_seconds <= 0 omits WaitTimeSeconds.
+fn (c ref Client) receive_message(queue_url: str, max_messages: int, wait_seconds: int) -> [Msgs, err] {
+    bad := Msgs{msgs: mkslice(Msg, 0)}
+    n := max_messages
+    if n < 1 {
+        n = 1
+    }
+    if n > 10 {
+        n = 10
+    }
+    ps := mkslice(aws.Pair, 0)
+    ps = push(ps, aws.Pair{k: "QueueUrl", v: queue_url})
+    ps = push(ps, aws.Pair{k: "MaxNumberOfMessages", v: itoa(n)})
+    if wait_seconds > 0 {
+        ps = push(ps, aws.Pair{k: "WaitTimeSeconds", v: itoa(wait_seconds)})
+    }
+    [body, e] = c.s.query_call("sqs", "ReceiveMessage", VERSION, ps)
+    if e != nil {
+        return bad, e
+    }
+    out := Msgs{msgs: mkslice(Msg, 0)}
+    blocks := aws.xblocks(body, "Message")
+    i := 0
+    for i < len(blocks) {
+        b := blocks[i]
+        m := Msg{message_id: aws.xml_unescape(aws.xtag(b, "MessageId")), receipt_handle: aws.xml_unescape(aws.xtag(b, "ReceiptHandle")), body: aws.xml_unescape(aws.xtag(b, "Body")), md5: aws.xml_unescape(aws.xtag(b, "MD5OfBody"))}
+        out.msgs = push(out.msgs, m)
+        i = i + 1
+    }
+    return out, nil
+}
+
+/// delete_message removes the message identified by receipt_handle.
+fn (c ref Client) delete_message(queue_url: str, receipt_handle: str) -> err {
+    ps := mkslice(aws.Pair, 0)
+    ps = push(ps, aws.Pair{k: "QueueUrl", v: queue_url})
+    ps = push(ps, aws.Pair{k: "ReceiptHandle", v: receipt_handle})
+    [_b, e] = c.s.query_call("sqs", "DeleteMessage", VERSION, ps)
+    return e
+}
+
+/// Attrs is the get_queue_attributes result — parallel name/value
+/// pairs as aws.Pair rows.
+struct Attrs { attrs: []aws.Pair }
+
+/// get_queue_attributes fetches the named attributes ("All" for the
+/// full set) from queue_url.
+fn (c ref Client) get_queue_attributes(queue_url: str, names: []str) -> [Attrs, err] {
+    bad := Attrs{attrs: mkslice(aws.Pair, 0)}
+    ps := mkslice(aws.Pair, 0)
+    ps = push(ps, aws.Pair{k: "QueueUrl", v: queue_url})
+    i := 0
+    for i < len(names) {
+        ps = push(ps, aws.Pair{k: "AttributeName." + itoa(i + 1), v: names[i]})
+        i = i + 1
+    }
+    [body, e] = c.s.query_call("sqs", "GetQueueAttributes", VERSION, ps)
+    if e != nil {
+        return bad, e
+    }
+    out := Attrs{attrs: mkslice(aws.Pair, 0)}
+    blocks := aws.xblocks(body, "Attribute")
+    i = 0
+    for i < len(blocks) {
+        b := blocks[i]
+        out.attrs = push(out.attrs, aws.Pair{k: aws.xml_unescape(aws.xtag(b, "Name")), v: aws.xml_unescape(aws.xtag(b, "Value"))})
+        i = i + 1
+    }
+    return out, nil
+}

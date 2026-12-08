@@ -1,0 +1,292 @@
+package dynamodb
+
+// extra/aws/dynamodb — DynamoDB over the AWS JSON 1.0 protocol
+// (target prefix DynamoDB_20120810). First-cut scope per issue #300:
+// CreateTable (with GSIs), PutItem, GetItem, UpdateItem, Query,
+// DeleteItem, plus attribute-value marshalling both directions
+// (attrv.oxl).
+import "github.com/oxidean/oxl/extra/aws"
+
+import "std/encoding/json"
+
+/// PREFIX is the X-Amz-Target namespace for every DynamoDB op.
+let PREFIX = "DynamoDB_20120810"
+
+/// Client wraps a resolved aws.Sess.
+struct Client { s: own aws.Sess }
+
+/// new_client resolves credentials (static > env > shared file)
+/// and returns the client; err when no source answers.
+fn new_client(cfg: aws.Config) -> [own Client, err] {
+    [s, e] = aws.new_session(cfg)
+    if e != nil {
+        let none: own Client = nil
+        return none, e
+    }
+    c := new(Client)
+    c.s = s
+    return c, nil
+}
+
+/// new_sess wraps an existing session — the transport-test seam.
+fn new_sess(s: own aws.Sess) -> own Client {
+    c := new(Client)
+    c.s = s
+    return c
+}
+
+/// KeyElem is one KeySchema entry: name + "HASH"|"RANGE".
+struct KeyElem { name: str, kind: str }
+
+/// AttrDef is one AttributeDefinitions entry: name + "S"|"N"|"B".
+struct AttrDef { name: str, ty: str }
+
+/// Gsi is a GlobalSecondaryIndex definition: keys, projection type
+/// ("ALL", "KEYS_ONLY", "INCLUDE" + include_attrs), and provisioned
+/// throughput. include_attrs is read only when projection=="INCLUDE".
+struct Gsi {
+    name: str,
+    keys: []KeyElem,
+    projection: str,
+    include_attrs: []str,
+    read_units: int,
+    write_units: int,
+}
+
+/// TableDef is the CreateTable input. gsis may be empty; read/write
+/// units feed ProvisionedThroughput (pay-per-request is out of the
+/// first cut — emulators accept provisioned).
+struct TableDef {
+    name: str,
+    keys: []KeyElem,
+    attrs: []AttrDef,
+    gsis: []Gsi,
+    read_units: int,
+    write_units: int,
+}
+
+/// key_schema_json renders a KeyElem slice as the KeySchema array.
+fn key_schema_json(keys: []KeyElem) -> own json.Json {
+    a := json.jarr()
+    i := 0
+    for i < len(keys) {
+        o := json.jobj()
+        json.jadd(o, "AttributeName", json.jstr(keys[i].name))
+        json.jadd(o, "KeyType", json.jstr(keys[i].kind))
+        json.jadd(a, "", o)
+        i = i + 1
+    }
+    return a
+}
+
+/// attr_defs_json renders AttributeDefinitions.
+fn attr_defs_json(attrs: []AttrDef) -> own json.Json {
+    a := json.jarr()
+    i := 0
+    for i < len(attrs) {
+        o := json.jobj()
+        json.jadd(o, "AttributeName", json.jstr(attrs[i].name))
+        json.jadd(o, "AttributeType", json.jstr(attrs[i].ty))
+        json.jadd(a, "", o)
+        i = i + 1
+    }
+    return a
+}
+
+/// throughput_json renders ProvisionedThroughput.
+fn throughput_json(r: int, w: int) -> own json.Json {
+    o := json.jobj()
+    json.jadd(o, "ReadCapacityUnits", json.jint(r))
+    json.jadd(o, "WriteCapacityUnits", json.jint(w))
+    return o
+}
+
+/// gsi_json renders one Gsi.
+fn gsi_json(g: Gsi) -> own json.Json {
+    o := json.jobj()
+    json.jadd(o, "IndexName", json.jstr(g.name))
+    json.jadd(o, "KeySchema", key_schema_json(g.keys))
+    proj := json.jobj()
+    json.jadd(proj, "ProjectionType", json.jstr(g.projection))
+    if g.projection == "INCLUDE" && len(g.include_attrs) > 0 {
+        na := json.jarr()
+        i := 0
+        for i < len(g.include_attrs) {
+            json.jadd(na, "", json.jstr(g.include_attrs[i]))
+            i = i + 1
+        }
+        json.jadd(proj, "NonKeyAttributes", na)
+    }
+    json.jadd(o, "Projection", proj)
+    json.jadd(o, "ProvisionedThroughput", throughput_json(g.read_units, g.write_units))
+    return o
+}
+
+/// expr_attrs adds ExpressionAttributeNames/Values members to o when
+/// non-empty — names come as #k -> Name pairs, values as an AttrMap.
+fn expr_attrs(o: mut json.Json, names: []aws.Pair, vals: ref AttrMap) {
+    if len(names) > 0 {
+        n := json.jobj()
+        i := 0
+        for i < len(names) {
+            json.jadd(n, names[i].k, json.jstr(names[i].v))
+            i = i + 1
+        }
+        json.jadd(o, "ExpressionAttributeNames", n)
+    }
+    if vals != nil && len(vals.pairs) > 0 {
+        json.jadd(o, "ExpressionAttributeValues", item_to_json(vals))
+    }
+}
+
+/// create_table issues CreateTable; err (e.g.
+/// ResourceInUseException) surfaces via errors.as into aws.AwsError.
+fn (c ref Client) create_table(t: TableDef) -> err {
+    o := json.jobj()
+    json.jadd(o, "TableName", json.jstr(t.name))
+    json.jadd(o, "KeySchema", key_schema_json(t.keys))
+    json.jadd(o, "AttributeDefinitions", attr_defs_json(t.attrs))
+    if len(t.gsis) > 0 {
+        g := json.jarr()
+        i := 0
+        for i < len(t.gsis) {
+            json.jadd(g, "", gsi_json(t.gsis[i]))
+            i = i + 1
+        }
+        json.jadd(o, "GlobalSecondaryIndexes", g)
+    }
+    json.jadd(o, "ProvisionedThroughput", throughput_json(t.read_units, t.write_units))
+    [_r, e] = c.s.json10_call("dynamodb", PREFIX, "CreateTable", o)
+    return e
+}
+
+/// put_item writes item (an AttrMap) into table.
+fn (c ref Client) put_item(table: str, item: ref AttrMap) -> err {
+    return c.put_item_cond(table, item, "", mkslice(aws.Pair, 0), nil)
+}
+
+/// put_item_cond is PutItem with an optional ConditionExpression —
+/// ConditionalCheckFailedException arrives as a boxed AwsError.
+fn (c ref Client) put_item_cond(table: str, item: ref AttrMap, cond: str, names: []aws.Pair, vals: ref AttrMap) -> err {
+    o := json.jobj()
+    json.jadd(o, "TableName", json.jstr(table))
+    json.jadd(o, "Item", item_to_json(item))
+    if len(cond) > 0 {
+        json.jadd(o, "ConditionExpression", json.jstr(cond))
+    }
+    expr_attrs(o, names, vals)
+    [_r, e] = c.s.json10_call("dynamodb", PREFIX, "PutItem", o)
+    return e
+}
+
+/// Item is the GetItem result — found false means a miss (m empty).
+struct Item { found: bool, m: AttrMap }
+
+/// get_item reads a single item by key; consistent toggles
+/// ConsistentRead.
+fn (c ref Client) get_item(table: str, key: ref AttrMap, consistent: bool) -> [Item, err] {
+    bad := Item{found: false, m: AttrMap{pairs: mkslice(AttrPair, 0)}}
+    o := json.jobj()
+    json.jadd(o, "TableName", json.jstr(table))
+    json.jadd(o, "Key", item_to_json(key))
+    if consistent {
+        json.jadd(o, "ConsistentRead", json.jbool(true))
+    }
+    [r, e] = c.s.json10_call("dynamodb", PREFIX, "GetItem", o)
+    if e != nil {
+        return bad, e
+    }
+    ij := json.jget(r, "Item")
+    if ij == nil {
+        return bad, nil
+    }
+    [m, me] = item_from_json(ij)
+    if me != nil {
+        return bad, me
+    }
+    return Item{found: true, m: m}, nil
+}
+
+/// delete_item removes the item identified by key.
+fn (c ref Client) delete_item(table: str, key: ref AttrMap) -> err {
+    o := json.jobj()
+    json.jadd(o, "TableName", json.jstr(table))
+    json.jadd(o, "Key", item_to_json(key))
+    [_r, e] = c.s.json10_call("dynamodb", PREFIX, "DeleteItem", o)
+    return e
+}
+
+/// update_item applies an UpdateExpression ("SET #n = :v, REMOVE ..")
+/// to the item identified by key; cond is an optional
+/// ConditionExpression.
+fn (c ref Client) update_item(table: str, key: ref AttrMap, update_expr: str, cond: str, names: []aws.Pair, vals: ref AttrMap) -> err {
+    o := json.jobj()
+    json.jadd(o, "TableName", json.jstr(table))
+    json.jadd(o, "Key", item_to_json(key))
+    json.jadd(o, "UpdateExpression", json.jstr(update_expr))
+    if len(cond) > 0 {
+        json.jadd(o, "ConditionExpression", json.jstr(cond))
+    }
+    expr_attrs(o, names, vals)
+    [_r, e] = c.s.json10_call("dynamodb", PREFIX, "UpdateItem", o)
+    return e
+}
+
+/// Items is the Query page: the items, the reported count, and
+/// last_key/has_more for caller-driven pagination.
+struct Items { items: []AttrMap, count: int, last_key: AttrMap, has_more: bool }
+
+/// query runs a key-condition query. index "" targets the table;
+/// limit <= 0 omits Limit. start is the ExclusiveStartKey (nil first
+/// page); the page's LastEvaluatedKey lands in last_key with
+/// has_more=true.
+fn (c ref Client) query(table: str, key_cond: str, index: str, names: []aws.Pair, vals: ref AttrMap, limit: int, scan_forward: bool, start: ref AttrMap) -> [Items, err] {
+    bad := Items{items: mkslice(AttrMap, 0), count: 0, last_key: AttrMap{pairs: mkslice(AttrPair, 0)}, has_more: false}
+    o := json.jobj()
+    json.jadd(o, "TableName", json.jstr(table))
+    if len(index) > 0 {
+        json.jadd(o, "IndexName", json.jstr(index))
+    }
+    json.jadd(o, "KeyConditionExpression", json.jstr(key_cond))
+    expr_attrs(o, names, vals)
+    if limit > 0 {
+        json.jadd(o, "Limit", json.jint(limit))
+    }
+    if !scan_forward {
+        json.jadd(o, "ScanIndexForward", json.jbool(false))
+    }
+    if start != nil && len(start.pairs) > 0 {
+        json.jadd(o, "ExclusiveStartKey", item_to_json(start))
+    }
+    [r, e] = c.s.json10_call("dynamodb", PREFIX, "Query", o)
+    if e != nil {
+        return bad, e
+    }
+    out := Items{items: mkslice(AttrMap, 0), count: 0, last_key: AttrMap{pairs: mkslice(AttrPair, 0)}, has_more: false}
+    cnt := json.jget(r, "Count")
+    if cnt != nil {
+        out.count = cnt.i
+    }
+    arr := json.jget(r, "Items")
+    if arr != nil {
+        m := arr.child
+        for m != nil {
+            [im, me] = item_from_json(m)
+            if me != nil {
+                return bad, me
+            }
+            out.items = push(out.items, im)
+            m = m.next
+        }
+    }
+    lek := json.jget(r, "LastEvaluatedKey")
+    if lek != nil && lek.child != nil {
+        [lm, le] = item_from_json(lek)
+        if le != nil {
+            return bad, le
+        }
+        out.last_key = lm
+        out.has_more = true
+    }
+    return out, nil
+}
