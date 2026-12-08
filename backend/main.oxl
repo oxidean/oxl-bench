@@ -134,16 +134,15 @@ fn attr_str(m: dynamodb.AttrMap, name: str) -> str {
 
 // am1 builds a one-pair AttrMap (keys/vals for expressions and keys)
 fn am1(k: str, v: dynamodb.AttrV) -> own dynamodb.AttrMap {
-    ks := mkslice(str, 1)
-    ks[0] = k
-    vs := mkslice(dynamodb.AttrV, 1)
-    vs[0] = v
-    return dynamodb.av_keyed(ks, vs)
+    m := new(dynamodb.AttrMap)
+    m.pairs = mkslice(dynamodb.AttrPair, 0)
+    m.pairs = push(m.pairs, dynamodb.AttrPair{key: k, val: v})
+    return m
 }
 
 // item_row reshapes one DynamoDB item into the pipe-row format
-fn item_row(m: dynamodb.AttrMap) -> str {
-    return attr_str(m, "id") + "|" + attr_str(m, "created_at") + "|" + attr_str(m, "status") + "|" + attr_str(m, "profile") + "|" + attr_str(m, "iterations") + "|" + attr_str(m, "result") + "|" + attr_str(m, "dispatched_at") + "|" + attr_str(m, "started_at") + "|" + attr_str(m, "finished_at")
+fn item_row(id: str, created_at: str, status: str, profile: str, iterations: str, result: str, dispatched_at: str, started_at: str, finished_at: str) -> str {
+    return id + "|" + created_at + "|" + status + "|" + profile + "|" + iterations + "|" + result + "|" + dispatched_at + "|" + started_at + "|" + finished_at
 }
 
 fn row_json(row: str) -> own json.Json {
@@ -269,8 +268,12 @@ fn ddb_reset() -> bool {
         if qe == nil {
             j := 0
             for j < len(page.items) {
-                id := attr_str(page.items[j], "id")
-                if len(id) > 0 { cl.delete_item(table_name, am1("id", dynamodb.av_s(id))) }
+                it := page.items[j]
+                id := attr_str(it, "id")
+                if len(id) > 0 {
+                    delkey := am1("id", dynamodb.av_s(id))
+                    cl.delete_item(table_name, delkey)
+                }
                 j = j + 1
             }
         }
@@ -284,29 +287,18 @@ fn ddb_reset() -> bool {
 fn ddb_put_row(row: str) -> bool {
     [cl, e] = dbcl()
     if e != nil { return false }
-    kn := mkslice(str, 10)
-    kn[0] = "id"
-    kn[1] = "created_at"
-    kn[2] = "status"
-    kn[3] = "profile"
-    kn[4] = "iterations"
-    kn[5] = "result"
-    kn[6] = "dispatched_at"
-    kn[7] = "started_at"
-    kn[8] = "finished_at"
-    kn[9] = "gsi1pk"
-    vv := mkslice(dynamodb.AttrV, 10)
-    vv[0] = dynamodb.av_s(row_field(row, 0))
-    vv[1] = dynamodb.av_n(row_field(row, 1))
-    vv[2] = dynamodb.av_s(row_field(row, 2))
-    vv[3] = dynamodb.av_s(row_field(row, 3))
-    vv[4] = dynamodb.av_n(row_field(row, 4))
-    vv[5] = dynamodb.av_s(row_field(row, 5))
-    vv[6] = dynamodb.av_n(row_field(row, 6))
-    vv[7] = dynamodb.av_n(row_field(row, 7))
-    vv[8] = dynamodb.av_n(row_field(row, 8))
-    vv[9] = dynamodb.av_s("runs")
-    item := dynamodb.av_keyed(kn, vv)
+    item := new(dynamodb.AttrMap)
+    item.pairs = mkslice(dynamodb.AttrPair, 0)
+    item.pairs = push(item.pairs, dynamodb.AttrPair{key: "id", val: dynamodb.av_s(row_field(row, 0))})
+    item.pairs = push(item.pairs, dynamodb.AttrPair{key: "created_at", val: dynamodb.av_n(row_field(row, 1))})
+    item.pairs = push(item.pairs, dynamodb.AttrPair{key: "status", val: dynamodb.av_s(row_field(row, 2))})
+    item.pairs = push(item.pairs, dynamodb.AttrPair{key: "profile", val: dynamodb.av_s(row_field(row, 3))})
+    item.pairs = push(item.pairs, dynamodb.AttrPair{key: "iterations", val: dynamodb.av_n(row_field(row, 4))})
+    item.pairs = push(item.pairs, dynamodb.AttrPair{key: "result", val: dynamodb.av_s(row_field(row, 5))})
+    item.pairs = push(item.pairs, dynamodb.AttrPair{key: "dispatched_at", val: dynamodb.av_n(row_field(row, 6))})
+    item.pairs = push(item.pairs, dynamodb.AttrPair{key: "started_at", val: dynamodb.av_n(row_field(row, 7))})
+    item.pairs = push(item.pairs, dynamodb.AttrPair{key: "finished_at", val: dynamodb.av_n(row_field(row, 8))})
+    item.pairs = push(item.pairs, dynamodb.AttrPair{key: "gsi1pk", val: dynamodb.av_s("runs")})
     return cl.put_item(table_name, item) == nil
 }
 
@@ -317,7 +309,7 @@ fn id_row(id: str) -> str {
     key := am1("id", dynamodb.av_s(id))
     [item, ie] = cl.get_item(table_name, key, true)
     if ie != nil || !item.found { return "" }
-    return item_row(item.m)
+    return item_row(attr_str(item.m, "id"), attr_str(item.m, "created_at"), attr_str(item.m, "status"), attr_str(item.m, "profile"), attr_str(item.m, "iterations"), attr_str(item.m, "result"), attr_str(item.m, "dispatched_at"), attr_str(item.m, "started_at"), attr_str(item.m, "finished_at"))
 }
 
 // update_status records the status transition plus the stage timestamp
@@ -327,12 +319,18 @@ fn update_status(id: str, status: str) {
     if !valid_run_id(id) { return }
     [cl, e] = dbcl()
     if e != nil { return }
-    key := am1("id", dynamodb.av_s(id))
-    sets := "#st = :st"
+    // stage timestamps power the pipeline visualization; only the
+    // transition into each state records its own attribute. status is a
+    // DynamoDB reserved word, so it goes through a placeholder name.
+    key := new(dynamodb.AttrMap)
+    key.pairs = mkslice(dynamodb.AttrPair, 0)
+    key.pairs = push(key.pairs, dynamodb.AttrPair{key: "id", val: dynamodb.av_s(id)})
     names := mkslice(aws.Pair, 0)
     names = push(names, aws.Pair{k: "#st", v: "status"})
     vals := new(dynamodb.AttrMap)
+    vals.pairs = mkslice(dynamodb.AttrPair, 0)
     vals.pairs = push(vals.pairs, dynamodb.AttrPair{key: ":st", val: dynamodb.av_s(status)})
+    sets := "#st = :st"
     if status == "queued" || status == "running" {
         attr := "dispatched_at"
         if status == "running" { attr = "started_at" }
@@ -347,11 +345,14 @@ fn save_result(id: str, status: str, result: str) {
     if !valid_run_id(id) { return }
     [cl, e] = dbcl()
     if e != nil { return }
-    key := am1("id", dynamodb.av_s(id))
+    key := new(dynamodb.AttrMap)
+    key.pairs = mkslice(dynamodb.AttrPair, 0)
+    key.pairs = push(key.pairs, dynamodb.AttrPair{key: "id", val: dynamodb.av_s(id)})
     names := mkslice(aws.Pair, 0)
     names = push(names, aws.Pair{k: "#st", v: "status"})
     names = push(names, aws.Pair{k: "#r", v: "result"})
     vals := new(dynamodb.AttrMap)
+    vals.pairs = mkslice(dynamodb.AttrPair, 0)
     vals.pairs = push(vals.pairs, dynamodb.AttrPair{key: ":st", val: dynamodb.av_s(status)})
     vals.pairs = push(vals.pairs, dynamodb.AttrPair{key: ":f", val: dynamodb.av_n(itoa(now_ms()))})
     vals.pairs = push(vals.pairs, dynamodb.AttrPair{key: ":r", val: dynamodb.av_s(result)})
@@ -363,17 +364,23 @@ fn save_result(id: str, status: str, result: str) {
 fn snapshot_write() {
     [cl, e] = dbcl()
     if e != nil { return }
-    pk := am1("gsi1pk", dynamodb.av_s("runs"))
+    pk := new(dynamodb.AttrMap)
+    pk.pairs = mkslice(dynamodb.AttrPair, 0)
+    pk.pairs = push(pk.pairs, dynamodb.AttrPair{key: "gsi1pk", val: dynamodb.av_s("runs")})
     names := mkslice(aws.Pair, 0)
     names = push(names, aws.Pair{k: "#p", v: "gsi1pk"})
-    vals := am1(":p", dynamodb.av_s("runs"))
-    [page, qe] = cl.query(table_name, "#p = :p", "list-index", names, vals, 500, false, pk_empty())
+    vals := new(dynamodb.AttrMap)
+    vals.pairs = mkslice(dynamodb.AttrPair, 0)
+    vals.pairs = push(vals.pairs, dynamodb.AttrPair{key: ":p", val: dynamodb.av_s("runs")})
+    empty := pk_empty()
+    [page, qe] = cl.query(table_name, "#p = :p", "list-index", names, vals, 500, false, empty)
     if qe != nil { return }
     rows := ""
     i := 0
     for i < len(page.items) {
         if len(rows) > 0 { rows = rows + "\n" }
-        rows = rows + item_row(page.items[i])
+        m2 := page.items[i]
+        rows = rows + item_row(attr_str(m2, "id"), attr_str(m2, "created_at"), attr_str(m2, "status"), attr_str(m2, "profile"), attr_str(m2, "iterations"), attr_str(m2, "result"), attr_str(m2, "dispatched_at"), attr_str(m2, "started_at"), attr_str(m2, "finished_at"))
         i = i + 1
     }
     os.writefile_(snapshot_path, rows)
@@ -407,7 +414,9 @@ fn send_pending() {
     if e != nil { return }
     names := mkslice(aws.Pair, 0)
     names = push(names, aws.Pair{k: "#st", v: "status"})
-    vals := am1(":st", dynamodb.av_s("publish_pending"))
+    vals := new(dynamodb.AttrMap)
+    vals.pairs = mkslice(dynamodb.AttrPair, 0)
+    vals.pairs = push(vals.pairs, dynamodb.AttrPair{key: ":st", val: dynamodb.av_s("publish_pending")})
     [page, qe] = cl.query(table_name, "#st = :st", "status-index", names, vals, 10, true, pk_empty())
     if qe != nil { return }
     i := 0
@@ -464,8 +473,11 @@ fn reconcile_stuck() {
     names := mkslice(aws.Pair, 0)
     names = push(names, aws.Pair{k: "#st", v: "status"})
     // publish_pending → publish + mark queued
-    pk := am1("status", dynamodb.av_s("publish_pending"))
-    cvals := am1(":st", dynamodb.av_s("publish_pending"))
+    pk := new(dynamodb.AttrMap)
+    pk.pairs = mkslice(dynamodb.AttrPair, 0)
+    cvals := new(dynamodb.AttrMap)
+    cvals.pairs = mkslice(dynamodb.AttrPair, 0)
+    cvals.pairs = push(cvals.pairs, dynamodb.AttrPair{key: ":st", val: dynamodb.av_s("publish_pending")})
     cvals.pairs = push(cvals.pairs, dynamodb.AttrPair{key: ":c", val: dynamodb.av_n(cutoff)})
     [page, qe] = cl.query(table_name, "#st = :st AND created_at < :c", "status-index", names, cvals, 25, true, pk_empty())
     if qe == nil {
@@ -477,8 +489,11 @@ fn reconcile_stuck() {
         }
     }
     // queued → execute directly (the fan-out dropped the message)
-    pk = am1("status", dynamodb.av_s("queued"))
-    qvals := am1(":st", dynamodb.av_s("queued"))
+    pk = new(dynamodb.AttrMap)
+    pk.pairs = mkslice(dynamodb.AttrPair, 0)
+    qvals := new(dynamodb.AttrMap)
+    qvals.pairs = mkslice(dynamodb.AttrPair, 0)
+    qvals.pairs = push(qvals.pairs, dynamodb.AttrPair{key: ":st", val: dynamodb.av_s("queued")})
     qvals.pairs = push(qvals.pairs, dynamodb.AttrPair{key: ":c", val: dynamodb.av_n(cutoff)})
     [page2, qe2] = cl.query(table_name, "#st = :st AND created_at < :c", "status-index", names, qvals, 25, true, pk_empty())
     if qe2 == nil {

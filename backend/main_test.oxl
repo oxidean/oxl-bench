@@ -1,0 +1,142 @@
+package main
+
+// backend unit tests — pure logic only (no Floci, no network, no files).
+// Built and run with:
+//   oxl build --test backend/main_test.oxl -o bin/main_test && ./bin/main_test
+// The --test harness generates the entry that runs every test_* function.
+
+import "std/testing"
+
+fn test_row_field() {
+    row := "1796740023199|1796740023199|completed|compute|1000000|{}|1796740023300|1796740023350|1796740023400"
+    testing.expect_streq(row_field(row, 0), "1796740023199", "row_field id")
+    testing.expect_streq(row_field(row, 2), "completed", "row_field status")
+    testing.expect_streq(row_field(row, 3), "compute", "row_field profile")
+    testing.expect_streq(row_field(row, 5), "{}", "row_field result")
+    testing.expect_streq(row_field(row, 8), "1796740023400", "row_field finished_at")
+    testing.expect_streq(row_field(row, 9), "", "row_field past end")
+}
+
+fn test_valid_run_id() {
+    testing.expect(valid_run_id("1796740023199"), "numeric id ok")
+    testing.expect(!valid_run_id(""), "empty id rejected")
+    testing.expect(!valid_run_id("abc"), "non-numeric rejected")
+    testing.expect(!valid_run_id("123abc"), "mixed rejected")
+    testing.expect(!valid_run_id("123456789012345678901234567890"), "overlong rejected")
+}
+
+fn test_benchmark_result_parses_time_metrics() {
+    stderr := "        100  instructions\nreal 0.10\nuser 0.08\nsys 0.02\n        1441792  maximum resident set size\n"
+    result := benchmark_result(1000000, "checksum123", stderr, 0)
+    j := json.jparse(result)
+    elapsed := json.jget(j, "elapsed_ms")
+    testing.expect(elapsed != nil && elapsed.i == 100, "elapsed 100ms")
+    cpu := json.jget(j, "cpu_ms")
+    testing.expect(cpu != nil && cpu.i == 100, "cpu 100ms")
+    rss := json.jget(j, "peak_rss_bytes")
+    testing.expect(rss != nil && rss.i == 1441792, "rss parsed")
+    rate := json.jget(j, "iterations_per_second")
+    // jfloat serializes without a decimal point when the value is whole —
+    // the parsed node can come back as either int or float
+    rate_ok := false
+    if rate != nil {
+        if rate.kind == 6 { rate_ok = rate.f > 9000000.0 && rate.f < 11000000.0 }
+        if rate.kind == 2 { rate_ok = itof(rate.i) > 9000000.0 && itof(rate.i) < 11000000.0 }
+    }
+    testing.expect(rate_ok, "rate 10M it/s")
+    ec := json.jget(j, "exit_code")
+    testing.expect(ec != nil && ec.i == 0, "exit code")
+    cs := json.jget(j, "checksum")
+    testing.expect(cs != nil && cs.s == "checksum123", "checksum")
+}
+
+fn test_benchmark_result_zero_time_no_rate() {
+    // /usr/bin/time's 10ms clock rounds tiny runs to 0.00 — the rate must
+    // stay 0 rather than divide by zero, and timing_available stays true
+    stderr := "real 0.00\nuser 0.00\nsys 0.00\n        1441792  maximum resident set size\n"
+    result := benchmark_result(1000, "cs", stderr, 0)
+    j := json.jparse(result)
+    rate := json.jget(j, "iterations_per_second")
+    rate_zero_ok := false
+    if rate != nil {
+        if rate.kind == 6 { rate_zero_ok = rate.f == 0.0 }
+        if rate.kind == 2 { rate_zero_ok = rate.i == 0 }
+    }
+    testing.expect(rate_zero_ok, "rate 0 when unmeasurable")
+    ta := json.jget(j, "timing_available")
+    testing.expect(ta != nil && ta.b == true, "timing available flag")
+}
+
+fn test_benchmark_result_failed_process() {
+    result := benchmark_result(1000, "", "", 1)
+    j := json.jparse(result)
+    ec := json.jget(j, "exit_code")
+    testing.expect(ec != nil && ec.i == 1, "nonzero exit recorded")
+}
+
+fn test_row_json_includes_pipeline_timestamps() {
+    row := "1796740023199|1796740023199|completed|compute|1000000|{\"elapsed_ms\":30}|1796740023300|1796740023350|1796740023400"
+    j := row_json(row)
+    p := json.jget(j, "pipeline")
+    testing.expect(p != nil && p.kind == 4, "pipeline object present")
+    d := json.jget(p, "dispatched_at")
+    testing.expect(d != nil && d.i == 1796740023300, "dispatched_at recorded")
+    s := json.jget(p, "started_at")
+    testing.expect(s != nil && s.i == 1796740023350, "started_at recorded")
+    f := json.jget(p, "finished_at")
+    testing.expect(f != nil && f.i == 1796740023400, "finished_at recorded")
+}
+
+fn test_item_row_round_trips_attr_map() {
+    names := mkslice(str, 9)
+    names[0] = "id"
+    names[1] = "created_at"
+    names[2] = "status"
+    names[3] = "profile"
+    names[4] = "iterations"
+    names[5] = "result"
+    names[6] = "dispatched_at"
+    names[7] = "started_at"
+    names[8] = "finished_at"
+    vals := mkslice(dynamodb.AttrV, 9)
+    vals[0] = dynamodb.av_s("1796740023199")
+    vals[1] = dynamodb.av_n("1796740023199")
+    vals[2] = dynamodb.av_s("completed")
+    vals[3] = dynamodb.av_s("compute")
+    vals[4] = dynamodb.av_n("1000000")
+    vals[5] = dynamodb.av_s("{\"elapsed_ms\":30}")
+    vals[6] = dynamodb.av_n("1796740023300")
+    vals[7] = dynamodb.av_n("1796740023350")
+    vals[8] = dynamodb.av_n("1796740023400")
+    row := item_row("1796740023199", "1796740023199", "completed", "compute", "1000000", "{\"elapsed_ms\":30}", "1796740023300", "1796740023350", "1796740023400")
+    testing.expect_streq(row_field(row, 5), "{\"elapsed_ms\":30}", "round trip result")
+    testing.expect_streq(row_field(row, 0), "1796740023199", "round trip id")
+    testing.expect_streq(row_field(row, 2), "completed", "round trip status")
+    testing.expect_streq(row_field(row, 5), "{\"elapsed_ms\":30}", "round trip result")
+}
+
+fn test_rows_json_shapes_run_list() {
+    rows := "1796740023199|1796740023199|completed|compute|1000000|{}|1796740023300|0|0\n1796740023200|1796740023200|failed|memory|2000000|{}|1796740023300|0|0"
+    out := rows_json(rows)
+    j := json.jparse(out)
+    runs := json.jget(j, "runs")
+    testing.expect(runs != nil && runs.kind == 5, "runs array")
+    first := runs.child
+    testing.expect(first != nil, "first run present")
+    st := json.jget(first, "status")
+    testing.expect(st != nil && st.s == "completed", "first run status")
+    pl := json.jget(first, "pipeline")
+    testing.expect(pl != nil && pl.kind == 4, "pipeline attached")
+}
+
+fn main() {
+    test_row_field()
+    test_valid_run_id()
+    test_benchmark_result_parses_time_metrics()
+    test_benchmark_result_zero_time_no_rate()
+    test_benchmark_result_failed_process()
+    test_row_json_includes_pipeline_timestamps()
+    test_item_row_round_trips_attr_map()
+    test_rows_json_shapes_run_list()
+    println("backend tests: all passed")
+}
