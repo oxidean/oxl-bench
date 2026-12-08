@@ -162,10 +162,10 @@ fn dquery(status: str, limit: int, forward: bool, cutoff: str) -> own json.Json 
     // :c is only bound when a cutoff is actually given (an empty N value
     // is a ValidationException)
     keycond := "#st = :st"
-    vals := "{\":st\":{\"S\":\"" + status + "\"}}"
+    vals := "{\":st\":{\"S\":\"" + status + "\"}"
     if len(cutoff) > 0 {
         keycond = keycond + " AND created_at < :c"
-        vals = vals + ",\":c\":{\"N\":\"" + cutoff + "\"}}"
+        vals = "{\":st\":{\"S\":\"" + status + "\"},\":c\":{\"N\":\"" + cutoff + "\"}}"
     }
     fwd := "false"
     if forward { fwd = "true" }
@@ -534,14 +534,12 @@ fn process_run(id: str, profile: str, iterations: int) {
 
 fn send_pending() {
     resp := dquery("publish_pending", 10, true, "")
-    println("sp: " + substr(json.tojson(resp), 0, 110))
     items := json.jget(resp, "Items")
-    if items == nil { println("sp: items nil"); return }
+    if items == nil { return }
     it := items.child
     for it != nil {
         id := dval(it, "id")
-        println("sp: id=" + id)
-        if len(id) > 0 && publish_run(id) { println("sp: published " + id); update_status(id, "queued") } else { println("sp: publish failed"); usleep(250000) }
+        if len(id) > 0 && publish_run(id) { update_status(id, "queued") } else { usleep(250000) }
         it = it.next
     }
 }
@@ -572,19 +570,16 @@ fn delete_message(qurl: str, receipt: str) {
 // publish_pending/queued past the fan-out window are handled directly.
 // process_run re-checks status, so a duplicate delivery is a no-op.
 fn reconcile_stuck() {
-    println("rc: running, cutoff=" + itoa(now_ms() - 10000))
     cutoff := itoa(now_ms() - 10000)
     // two status-index queries (one per stuck state) replace the old
     // single SQL OR — each is ordered oldest-first with a created_at
     // filter applied server-side
     resp := dquery("publish_pending", 25, true, cutoff)
     items := json.jget(resp, "Items")
-    println("rc: resp=" + substr(json.tojson(resp), 0, 120))
     if items == nil { return }
     it := items.child
     for it != nil {
         id := dval(it, "id")
-        println("rc: id=" + id)
         if len(id) > 0 && publish_run(id) { update_status(id, "queued") }
         it = it.next
     }
@@ -616,15 +611,16 @@ fn worker_loop() {
         inbox_process()
         // publish runs the spool inserted, then dispatch via SNS → SQS
         send_pending()
+        // reconciliation runs EVERY pass (not only on empty receives):
+        // Floci's SNS→SQS fan-out silently drops messages, and stale
+        // messages for deleted runs would otherwise keep the receive
+        // path busy forever. process_run re-checks status, so a
+        // duplicate delivery is a no-op
+        reconcile_stuck()
         response := receive_one(qurl)
         body := xml_value(response, "Body")
         receipt := xml_value(response, "ReceiptHandle")
-        if len(body) == 0 || len(receipt) == 0 {
-            // Floci's SNS→SQS fan-out silently drops messages sometimes —
-            // reconciliation makes dispatch at-least-once; process_run
-            // re-checks status, so a duplicate delivery is a no-op
-            reconcile_stuck()
-        } else {
+        if len(body) > 0 && len(receipt) > 0 {
             message := json.jparse(body)
             value := json.jget(message, "run_id")
             id := ""

@@ -3,8 +3,14 @@
 Oxl backend benchmark observatory. The Oxl API accepts benchmark runs,
 dispatches them through Floci's SNS → SQS, and an Oxl worker executes each
 run as an isolated `/usr/bin/time -lp bin/bench-target` process, persisting
-metrics in SQLite. The Octane (not React) + Vite SPA displays triggers, live
-metric cards, and run history.
+runs and metrics in DynamoDB (Floci). The Octane (not React) + Vite SPA
+displays triggers, live metric cards, and run history.
+
+Architecture note: the API process never touches Floci — route handlers that
+do network I/O are suspendable and cannot satisfy `http.Handler` on stock
+oxl (upstream issues oxidean/oxl #298/#299). The API appends run rows to a
+file inbox (`data/runs-inbox.jsonl`) and reads a snapshot the worker
+rewrites after every DynamoDB change (`data/runs-snapshot.txt`).
 ## Layout
 
 - `backend/main.oxl` — API (port 8080) and worker (`./bin/bench-api worker`).
@@ -58,6 +64,10 @@ curl -s localhost:8080/api/runs
 - **`CreateQueue` with attributes differing from the existing queue fails
   with 400** (AWS-compatible). The worker falls back to `GetQueueUrl`;
   `scripts/aws-setup.sh` creates the queue with the same attributes.
+- The API/worker split (file inbox + snapshot) exists because route
+  handlers cannot do network I/O on stock oxl — see issues #298/#299. Once
+  upstream supports suspendable handlers or custom headers, `ddb()` can
+  call DynamoDB in-process and the split can shrink.
 - Measurements run through `/usr/bin/time` with 10 ms resolution; runs of
   ~100k iterations or fewer report `0 ms` / `0 it/s`. The default 1M-iteration
   profiles measure cleanly.
