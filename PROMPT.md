@@ -8,9 +8,8 @@ AWS emulation (SNS → SQS → DynamoDB). Repo: `github.com/oxidean/oxl-fullstac
 (`main` = empty default branch, `init` = current state). Local oxl toolchain build:
 `/private/tmp/oxl` (upstream main). Local oxl binary: `/private/tmp/oxl/target/oxl`.
 
-## Current migration state: SQLite → DynamoDB via Floci (IN PROGRESS)
+## Migration state: SQLite → DynamoDB via Floci (COMPLETE)
 
-Done:
 - `backend/main.oxl` storage layer rewritten to DynamoDB (`bench-runs` table, base key
   `id`, GSI `list-index` (gsi1pk="runs", created_at) for history, GSI `status-index`
   (status, created_at) for publish/dispatch queues + reconciliation). Unsigned requests
@@ -20,28 +19,32 @@ Done:
 - Architecture constraint discovered: **a `http.Handler.route` that does network I/O
   becomes transitive-suspendable and cannot satisfy the `http.Handler` interface**
   (interfaces can't declare `susp`; `net.dial_timeout` propagates the mark). Fix:
-  API/worker split — the API process never touches Floci; it appends run rows to a
-  file inbox WAL (`data/runs-inbox.jsonl`) and reads a snapshot the worker rewrites
-  (`data/runs-snapshot.txt`, pipe-row format parsed by `rows_json`). Worker owns ALL
-  Floci access (inbox drain → PutItem → SNS publish → SQS receive → reconcile →
-  snapshot rewrite). Reset = marker file `data/runs-reset` → worker recreates table.
-- Verified working: inbox drain → DynamoDB insert, SNS publish (status → queued),
-  reset flow (table recreation), API reads from snapshot.
+  API/worker split — the API never touches Floci (file inbox WAL + snapshot read
+  model, see the architecture note in README.md).
 
-## OPEN BUG (next step)
+## RESOLVED: queued runs never reached completed
 
-Queued runs never reach `completed`. The worker receives SQS messages and cycles, but
-`process_run` doesn't complete them. Debug order:
-1. Worker's `id_row(id)` (GetItem via the raw net client in `ddb()`) — verify it returns
-   the row for a received message (it works in `inbox_process`).
-2. `process_run` → `update_status(id, "running")` → exec `/usr/bin/time -lp
-   bin/bench-target <profile> <iterations>` → `save_result`. Check whether the run
-   ever reaches `running` (pipeline `started_at > 0`).
-3. Watch for Floci emulator wedging: worker polls SQS every 0.5 s; Floci (long up)
+Fixed in the current build. Root causes, in the order they were found:
+1. The reconcile query built a body with a missing closing brace (root
+   object never closed) — Floci answered SerializationException. The vals
+   object now closes correctly in both branches (with/without cutoff).
+2. `update_status` appended a stray `}` — same brace-counting bug class.
+   It now builds names/vals as complete objects (braces stay open until
+   the end, no substr surgery).
+3. `reconcile_stuck` only ran on the empty-receive branch — stale SQS
+   messages (for runs deleted by resets) kept that branch from ever
+   firing. Reconcile now runs EVERY loop pass.
+
+Verified end-to-end: compute and memory runs both reach `completed` with
+pipeline timestamps populated; reset clears everything. Keep the notes
+below — they explain the emulator quirks and debugging workflow.
+
+## Floci quirks and debugging notes (still relevant)
+1. Watch for Floci emulator wedging: worker polls SQS every 0.5 s; Floci (long up)
    intermittently stalls 5 s+ for one client while serving another instantly. A Floci
    container restart clears wedges; DynamoDB data persists (bind-mounted
    `.local/floci-data/`).
-4. Crash reports land in `~/Library/Logs/DiagnosticReports/bench-api-*.ips` — the
+2. Crash reports land in `~/Library/Logs/DiagnosticReports/bench-api-*.ips` — the
    earlier segfault (`o_poll_send_pending`, nil-deref on missing `Items` key) was fixed
    with nil guards; if new segfaults appear, parse the .ips (faulting frames name the
    oxl poll machine, e.g. `o_poll_send_pending`).
