@@ -39,6 +39,15 @@ Verified end-to-end: compute and memory runs both reach `completed` with
 pipeline timestamps populated; reset clears everything. Keep the notes
 below — they explain the emulator quirks and debugging workflow.
 
+## Observation: idle API process exits silently after a few minutes
+
+The bench-api HTTP server process sometimes exits CLEANLY (no crash report,
+no log output) after a few minutes of idle time, while the worker survives.
+Suspected oxl runtime behavior: the serve loop's poll machine may be treated
+as completed when inner tasks drain. Workaround: restart the pair (or run
+`scripts/dev.sh`, which keeps them attached to a long-lived shell). If it
+reproduces on stock oxl examples, it is worth its own upstream issue.
+
 ## Floci quirks and debugging notes (still relevant)
 1. Watch for Floci emulator wedging: worker polls SQS every 0.5 s; Floci (long up)
    intermittently stalls 5 s+ for one client while serving another instantly. A Floci
