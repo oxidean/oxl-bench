@@ -35,8 +35,12 @@ fan-out. Suspended API handlers keep slow AWS calls from blocking the server.
 ```sh
 podman compose up -d floci
 ./scripts/aws-setup.sh
-scripts/dev.sh            # builds both binaries, starts api+worker, then the SPA
+scripts/dev.sh            # builds backend, starts api+worker+SPA (Bun/Vite)
 ```
+
+SPA component and API tests use Bun's runner. `bun run test` also builds the
+production SPA, captures Octane render snapshots, and drives the browser UI
+against deterministic backend fixtures with desktop and mobile screenshots.
 
 ## Verification
 
@@ -45,6 +49,15 @@ curl -s localhost:8080/api/health
 curl -s -X POST -H 'Content-Type: application/json' \
   -d '{"profile":"compute","iterations":1000000}' localhost:8080/api/runs
 curl -s localhost:8080/api/runs
+```
+
+Run the SPA's full check set separately:
+
+```sh
+cd web
+bun install --frozen-lockfile
+bun run typecheck
+bun run test
 ```
 
 ## Operational notes (Floci)
@@ -71,11 +84,10 @@ curl -s localhost:8080/api/runs
 - `DELETE /api/runs` uses a bounded raw curl `DeleteTable` call because the
   DynamoDB SDK operation is missing (#332). It validates HTTP status and
   response body before reporting success.
-- Measurements run through `/usr/bin/time` with 10 ms resolution; runs of
-  ~100k iterations or fewer report `0 ms` / `0 it/s`. The default 1M-iteration
-  profiles measure cleanly.
+- Measurements use `/usr/bin/time` with 10 ms resolution; runs below that
+  threshold are marked low-resolution instead of displaying false precision.
 - **Tailwind scans only what `@source` lists.** The oxide scanner does not
   recurse into `.tsrx` files from directory auto-detection, so `styles.css`
   registers explicit sources (`./App.tsrx`, `./components/**/*.tsrx`, …).
-  When a Tailwind class silently does nothing, check that its file is
-  covered by a `@source` entry and restart `pnpm run dev`.
+  When a Tailwind class silently does nothing, check that its file is covered
+  by an `@source` entry and restart `bun run dev` from `web/`.

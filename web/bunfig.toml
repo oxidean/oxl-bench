@@ -1,0 +1,11 @@
+[package]
+name = "web"
+private = true
+version = "1.0.0"
+
+[install]
+saveTextLockfile = true
+
+[test]
+environment = "happy-dom"
+preload = ["./tests/setup.ts", "./tests/octane-client-preload.ts"]

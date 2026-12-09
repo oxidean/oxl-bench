@@ -1,0 +1,14 @@
+This license is copied below, and is also available with a FAQ at:
+https://scripts.sil.org/OFL
+efforts of academic and linguistic communities, and to provide a free
+and open framework in which fonts may be shared and improved in partnership
+fonts, including any derivative works, can be bundled, embedded,
+Copyright Holder. This restriction only applies to the primary font name
+as presented to the users.
+using the fonts or their derivatives.
+This license becomes null and void if any of the above conditions
+are not met.
+DAMAGES, INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR
+CONSEQUENTIAL DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF THE USE OR INABILITY TO USE THE FONT
+SOFTWARE OR FROM OTHER DEALINGS IN THE FONT SOFTWARE.

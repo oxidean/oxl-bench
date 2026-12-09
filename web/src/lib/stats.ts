@@ -6,6 +6,7 @@ export interface RunSummary {
   failed: number;
   active: number;
   failureRate: number;
+  timingUnavailable: number;
   best: { itps: number; iterations: number; id: string } | null;
   medianDispatchMs: number | null;
   dispatchDrops: number;
@@ -55,6 +56,7 @@ export function summarize(runs: BenchmarkRun[]): RunSummary {
     failed,
     active,
     failureRate: runs.length > 0 ? failed / runs.length : 0,
+    timingUnavailable: completedRuns.filter((run) => run.result?.timing_available === false || (run.result?.elapsed_ms ?? 0) <= 0).length,
     best,
     medianDispatchMs: median(dispatchMs),
     dispatchDrops,

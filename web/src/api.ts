@@ -12,7 +12,6 @@ export interface BenchmarkResult {
   oxl_version?: string;
 }
 
-/** Stage timestamps recorded by the backend at each status transition. */
 export interface PipelineStages {
   created_at: number;
   dispatched_at: number;

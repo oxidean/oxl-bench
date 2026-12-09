@@ -27,14 +27,14 @@ export function TrendChart(props: { points: TrendPoint[] }) @{
     <figure class="m-0">
       <svg viewBox={`0 0 ${W} ${H}`} class="h-[150px] w-full" role="img" aria-label="Throughput trend across completed compute runs">
         <line x1={PAD} y1={H - PAD} x2={W - PAD} y2={H - PAD} class="stroke-border" stroke-width="1" />
-        <path d={path} fill="none" class="stroke-primary" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
+        <path d={path} fill="none" class="stroke-chart-2" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" />
         @for (const p of points; key p.id) {
-          <circle cx={x(points.indexOf(p))} cy={y(p.itps)} r="2.5" class="fill-primary">
+          <circle cx={x(points.indexOf(p))} cy={y(p.itps)} r="3" class="fill-chart-1">
             <title>{`#${p.id as string} · ${formatRate(p.itps)} it/s`}</title>
           </circle>
         }
         <text x={PAD} y={PAD + 8} class="fill-muted-foreground" font-size="10">{`${formatRate(max)} it/s peak`}</text>
-        <text x={W - PAD} y={PAD + 8} text-anchor="end" class="fill-primary" font-size="10">{`latest ${formatRate(last.itps)} it/s`}</text>
+        <text x={W - PAD} y={PAD + 8} text-anchor="end" class="fill-chart-1" font-size="10">{`latest ${formatRate(last.itps)} it/s`}</text>
       </svg>
       <figcaption class="mt-1 text-right text-[11px] text-muted-foreground">{`${n} completed compute runs`}</figcaption>
     </figure>

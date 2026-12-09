@@ -152,3 +152,26 @@ print(d["status"], d["result"])
 Verified behavior: API/worker and UI-triggered runs reach `completed` with
 elapsed_ms, throughput, RSS, and pipeline timestamps; Overview shows the
 run KPIs and throughput trend.
+
+## Current UI work and verification
+
+The SPA refresh keeps the existing Oxidean-dark / coral / teal styling and
+all recorded metrics. The overview groups completion/failure KPIs, throughput,
+queue handoff health, and latest-run measurements; Run history preserves every
+result column and reset; Insights compares scaling by workload profile. Low
+timer-resolution runs are counted separately rather than treated as reliable
+timings. All custom component styles remain Tailwind utilities/tokens.
+
+SPA package management and test scripts now use Bun. `web/bun.lock` is the
+lockfile. `bun run test` runs unit, API, Octane render-snapshot, and Playwright
+browser workflows. The browser suite builds the SPA and serves static assets
+from `dist/` through an ephemeral Node HTTP server with deterministic API
+fixtures; it stores desktop, mobile, history, and insights screenshots under
+`web/tests/snapshots/`. Refresh images with `UPDATE_SNAPSHOTS=1 bun run
+test:browser` and Octane markup snapshots with `bun run test:render
+--update-snapshots`.
+
+Verified during the UI refresh: frozen Bun install, TypeScript check, unit,
+integration, render snapshot tests, production Vite build, seven browser UI
+tests, and live Chromium overview render. Run the full `bun run test` after
+any final edit. No commit or push has been made for this refresh.

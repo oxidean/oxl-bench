@@ -9,67 +9,147 @@
 @source "../node_modules/@octanejs/base-ui/src";
 @import "@octanejs/shadcn/theme.css";
 
-/* Brand tokens: consumed by Tailwind utilities (bg-primary, text-muted-foreground,
-   border-border, ...) and by the shadcn theme. No custom component CSS anywhere —
-   all styling is Tailwind utilities in markup. */
-@theme {
-  --color-background: #091117;
-  --color-foreground: #ecf5f2;
-  --color-card: #0e1a20;
-  --color-card-foreground: #ecf5f2;
-  --color-popover: #102127;
-  --color-muted: #142228;
-  --color-muted-foreground: #8ea19c;
-  --color-primary: #75e4b4;
-  --color-primary-foreground: #08221b;
-  --color-secondary: #19292d;
-  --color-secondary-foreground: #dbe6e2;
-  --color-accent: #18342d;
-  --color-accent-foreground: #a7f3d0;
-  --color-destructive: #fb7185;
-  --color-border: #23373c;
-  --color-input: #2c4145;
-  --color-ring: #5edca9;
-  --color-success: #71e0ab;
-  --color-warning: #eccf7c;
-  --color-running: #d4e88b;
-  --radius: 0.7rem;
-  --font-display: Georgia, "Times New Roman", serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+@font-face {
+  font-family: "Sora Fallback";
+  src: local("Segoe UI"), local("Arial"), local("Helvetica Neue"), local("Helvetica"), local("Liberation Sans"), local("DejaVu Sans");
+  size-adjust: 88.95%;
+  ascent-override: 92%;
+  descent-override: 23%;
+  line-gap-override: 0%;
 }
+
+@font-face {
+  font-family: "Source Sans 3 Fallback";
+  src: local("Segoe UI"), local("Arial"), local("Helvetica Neue"), local("Helvetica"), local("Liberation Sans"), local("DejaVu Sans");
+  size-adjust: 90.97%;
+  ascent-override: 94%;
+  descent-override: 24%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "Sora Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 800;
+  src: url("/fonts/sora-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Sora Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 800;
+  src: url("/fonts/sora-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "Source Sans 3 Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 200 900;
+  src: url("/fonts/source-sans-3-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Source Sans 3 Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 200 900;
+  src: url("/fonts/source-sans-3-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@custom-variant dark (&:is(.dark *));
 
 :root {
   color-scheme: dark;
-  /* shadcn theme compatibility */
-  --background: #091117;
-  --foreground: #ecf5f2;
-  --card: #0e1a20;
-  --card-foreground: #ecf5f2;
-  --popover: #102127;
-  --popover-foreground: #ecf5f2;
-  --primary: #75e4b4;
-  --primary-foreground: #08221b;
-  --secondary: #19292d;
-  --secondary-foreground: #dbe6e2;
-  --muted: #142228;
-  --muted-foreground: #8ea19c;
-  --accent: #18342d;
-  --accent-foreground: #a7f3d0;
-  --destructive: #fb7185;
-  --border: #23373c;
-  --input: #2c4145;
-  --ring: #5edca9;
-  font-family: "Avenir Next", Avenir, "Segoe UI", sans-serif;
+  --radius: 0.5rem;
+  --background: #121212;
+  --foreground: #f0f3f6;
+  --card: #1b1d21;
+  --card-foreground: #f0f3f6;
+  --popover: #1b1d21;
+  --popover-foreground: #f0f3f6;
+  --primary: #ff7b4a;
+  --primary-foreground: #1a0a04;
+  --secondary: #9aa4b2;
+  --secondary-foreground: #16171a;
+  --muted: #23262c;
+  --muted-foreground: #9da7b3;
+  --accent: #23262c;
+  --accent-foreground: #f0f3f6;
+  --destructive: #f85149;
+  --destructive-foreground: #ffffff;
+  --border: #3f434c;
+  --input: #3f434c;
+  --ring: #ff7b4a;
+  --header: #16171a;
+  --success: #3fb950;
+  --success-foreground: #04110e;
+  --warning: #e3b341;
+  --running: #f0b72f;
+  --chart-1: #ff7b4a;
+  --chart-2: #2dd4bf;
+  --chart-3: #3fb950;
+  --chart-4: #a371f7;
+  --chart-5: #9da7b3;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@theme inline {
+  --font-display: "Sora Variable", "Sora Fallback", ui-sans-serif, sans-serif;
+  --font-sans: "Source Sans 3 Variable", "Source Sans 3 Fallback", ui-sans-serif, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-header: var(--header);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-running: var(--running);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --radius-sm: calc(var(--radius) - 2px);
+  --radius-md: var(--radius);
+  --radius-lg: calc(var(--radius) + 2px);
 }
 
 @layer base {
   * { box-sizing: border-box; }
-  html { min-width: 320px; }
-  body { margin: 0; min-width: 320px; min-height: 100vh; background: var(--color-background); color: var(--color-foreground); font-size: 16px; line-height: 1.5; }
+  html { min-width: 320px; min-height: 100%; color-scheme: dark; overflow-y: scroll; scrollbar-gutter: stable; }
+  body { min-height: 100vh; margin: 0; background: var(--background); color: var(--foreground); font-family: var(--font-sans); font-size: 16px; line-height: 1.5; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
   button, input { font: inherit; }
   button { cursor: pointer; touch-action: manipulation; }
-  button:disabled { cursor: wait; }
-  ::selection { background: rgb(110 231 183 / 30%); }
+  button:disabled { cursor: not-allowed; }
+  :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+  ::selection { background: rgb(255 123 74 / 30%); }
+  @media (prefers-contrast: more) {
+    :root { --border: #8c959f; --muted-foreground: #c9d1d9; }
+  }
 }
 
 @utility sr-only {

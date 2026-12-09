@@ -6,8 +6,8 @@ const H = 220;
 const PAD = 44;
 
 const PROFILE_DOT: Record<'compute' | 'memory', string> = {
-  compute: 'fill-emerald-400',
-  memory: 'fill-sky-400',
+  compute: 'fill-chart-1',
+  memory: 'fill-chart-2',
 };
 
 function logTicks(minLog: number, maxLog: number): number[] {
@@ -77,8 +77,8 @@ export function ScatterChart(props: { points: ScatterPoint[] }) @{
       <figcaption class="mt-1 flex items-center justify-between text-[11px] text-muted-foreground">
         <span>log-scale iterations → wall time</span>
         <span class="flex items-center gap-3">
-          <span class="flex items-center gap-1"><span class="inline-block size-2 rounded-full bg-emerald-400" /> compute</span>
-          <span class="flex items-center gap-1"><span class="inline-block size-2 rounded-full bg-sky-400" /> memory</span>
+          <span class="flex items-center gap-1"><span class="inline-block size-2 rounded-full bg-chart-1" /> compute</span>
+          <span class="flex items-center gap-1"><span class="inline-block size-2 rounded-full bg-chart-2" /> memory</span>
         </span>
       </figcaption>
     </figure>

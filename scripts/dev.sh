@@ -24,7 +24,7 @@ case "${1:-dev}" in
     trap cleanup EXIT INT TERM
     until curl -fsS http://127.0.0.1:8080/api/health >/dev/null; do sleep 1; done
     cd web
-    pnpm run dev --host 127.0.0.1
+    bun run dev --host 127.0.0.1
     ;;
   down)
     podman compose down
