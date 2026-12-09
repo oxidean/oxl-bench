@@ -40,8 +40,12 @@ test('timing diagnostics count reconciler and slow fan-out dispatches', () => {
 test('charts and profile comparison retain their source populations', () => {
   const compute = sample({ created_at: 20 });
   const memory = sample({ id: 'm1', created_at: 10, profile: 'memory', iterations: 12_000_000, result: { elapsed_ms: 60, cpu_ms: 50, peak_rss_bytes: 12_000_000, iterations_per_second: 200_000_000 } });
-  expect(throughputTrend([compute, memory]).map((p) => p.id)).toEqual(['r1']);
-  expect(scatterPoints([compute, memory])).toHaveLength(2);
+  const trend = throughputTrend([compute, memory]);
+  expect(trend.map((p) => p.id)).toEqual(['r1']);
+  expect(trend[0]).toMatchObject({ iterations: 1_000_000, elapsedMs: 40, cpuMs: 30, peakRssBytes: 1_500_000 });
+  const scatter = scatterPoints([compute, memory]);
+  expect(scatter).toHaveLength(2);
+  expect(scatter.find((p) => p.id === 'm1')).toMatchObject({ createdAt: 10, cpuMs: 50, peakRssBytes: 12_000_000, itps: 200_000_000, timingAvailable: true });
   expect(profileBreakdown([compute, memory])).toEqual([
     { profile: 'compute', count: 1, medianWallMs: 40, peakRss: 1_500_000, medianItps: 25_000_000 },
     { profile: 'memory', count: 1, medianWallMs: 60, peakRss: 12_000_000, medianItps: 200_000_000 },

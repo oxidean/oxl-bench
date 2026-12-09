@@ -21,38 +21,38 @@ type TabId = (typeof TABS)[number]['id'];
 
 function TabButton(props: { tab: TabId; label: string; icon: typeof Gauge; active: boolean; onSelect: (id: TabId) => void }) @{
   const Icon = props.icon;
-  <button id={`tab-${props.tab}`} type="button" role="tab" aria-selected={props.active} aria-controls="dashboard-panel" tabIndex={props.active ? 0 : -1} class={['inline-flex min-h-10 items-center gap-2 rounded-lg px-3.5 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring', props.active ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground']} onClick={() => props.onSelect(props.tab)}>
+  <button id={`tab-${props.tab}`} type="button" role="tab" aria-selected={props.active} aria-controls="dashboard-panel" tabIndex={props.active ? 0 : -1} class={['inline-flex min-h-11 items-center gap-2 rounded-lg px-4 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring', props.active ? 'bg-secondary text-foreground shadow-sm' : 'text-foreground/80 hover:bg-muted hover:text-foreground']} onClick={() => props.onSelect(props.tab)}>
     <Icon size={15} aria-hidden="true" /> {props.label as string}
   </button>
 }
 
 function Panel(props: { title: string; subtitle?: string; children?: OctaneNode }) @{
-  <section class="rounded-xl border border-border bg-card p-4 sm:p-5">
-    <div class="mb-4">
-      <h2 class="font-display text-lg font-semibold text-foreground">{props.title as string}</h2>
-      @if (props.subtitle) { <p class="mt-1 text-sm text-muted-foreground">{props.subtitle as string}</p> }
+  <section class="rounded-xl border border-border bg-card p-5 shadow-sm sm:p-6">
+    <div class="mb-5 border-b border-border/80 pb-4">
+      <h2 class="font-display text-xl font-semibold tracking-tight text-foreground">{props.title as string}</h2>
+      @if (props.subtitle) { <p class="mt-1.5 max-w-3xl text-sm leading-relaxed text-muted-foreground">{props.subtitle as string}</p> }
     </div>
     {props.children}
   </section>
 }
 
 function QueueSummary(props: { dispatchMs: number | null; drops: number; slow: number; unavailable: number }) @{
-  <section aria-label="Queue handoff" class="rounded-xl border border-border bg-card p-4 sm:p-5">
+  <section aria-label="Queue handoff" class="rounded-xl border border-border bg-card p-5 shadow-sm sm:p-6">
     <div class="flex flex-wrap items-start justify-between gap-3">
       <div>
-        <h2 class="font-display text-lg font-semibold text-foreground">Queue handoff</h2>
-        <p class="mt-1 text-sm text-muted-foreground">Time from worker dispatch to benchmark start.</p>
+        <h2 class="font-display text-xl font-semibold tracking-tight text-foreground">Queue handoff</h2>
+        <p class="mt-1.5 text-sm leading-relaxed text-muted-foreground">Time from worker dispatch through SNS/SQS delivery until the benchmark begins.</p>
       </div>
-      <div class="flex items-baseline gap-2">
+      <div class="flex items-baseline gap-2 rounded-lg border border-border bg-background/60 px-3 py-2">
         <span class="font-mono text-2xl font-semibold tabular-nums text-foreground">{props.dispatchMs === null ? '—' : formatDuration(props.dispatchMs)}</span>
-        <span class="text-xs text-muted-foreground">median</span>
+        <span class="text-xs font-medium text-muted-foreground">median</span>
       </div>
     </div>
-    <div class="mt-4 flex flex-wrap gap-x-5 gap-y-2 border-t border-border pt-3 text-xs">
-      <span class={props.drops > 0 ? 'text-warning' : 'text-muted-foreground'}><strong class="font-mono tabular-nums">{props.drops}</strong> recovered after 10 s</span>
-      <span class={props.slow > 0 ? 'text-warning' : 'text-muted-foreground'}><strong class="font-mono tabular-nums">{props.slow}</strong> slow handoffs (3–10 s)</span>
-      <span class={props.unavailable > 0 ? 'text-warning' : 'text-muted-foreground'}><strong class="font-mono tabular-nums">{props.unavailable}</strong> timing unavailable</span>
-      <span class="text-muted-foreground">SNS → SQS → worker</span>
+    <div class="mt-5 grid gap-2 border-t border-border pt-4 text-sm sm:grid-cols-2">
+      <span class={['rounded-md border px-3 py-2', props.drops > 0 ? 'border-warning/40 bg-warning/10 text-foreground' : 'border-border bg-background/50 text-muted-foreground']}><strong class="font-mono tabular-nums text-foreground">{props.drops}</strong> recovered after 10 s</span>
+      <span class={['rounded-md border px-3 py-2', props.slow > 0 ? 'border-warning/40 bg-warning/10 text-foreground' : 'border-border bg-background/50 text-muted-foreground']}><strong class="font-mono tabular-nums text-foreground">{props.slow}</strong> handoffs delayed 3–10 s</span>
+      <span class={['rounded-md border px-3 py-2', props.unavailable > 0 ? 'border-warning/40 bg-warning/10 text-foreground' : 'border-border bg-background/50 text-muted-foreground']}><strong class="font-mono tabular-nums text-foreground">{props.unavailable}</strong> low-resolution timings</span>
+      <span class="rounded-md border border-border bg-background/50 px-3 py-2 font-medium text-foreground">Queue path <span class="ml-1 text-muted-foreground">SNS → SQS → worker</span></span>
     </div>
   </section>
 }
@@ -170,9 +170,9 @@ export function App() @{
       <main id="main-content" class="mx-auto w-full max-w-[1440px] px-4 pt-6 pb-12 sm:px-6 xl:px-10">
         <div class="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <div class="flex items-center gap-2 text-[11px] font-bold tracking-[0.16em] text-primary uppercase"><Activity size={14} aria-hidden="true" /> Performance lab</div>
-            <h1 class="mt-1 font-display text-3xl font-semibold tracking-tight text-wrap-balance sm:text-4xl">Benchmark console</h1>
-            <p class="mt-2 max-w-2xl text-sm leading-relaxed text-muted-foreground">Run isolated Oxl workloads. Compare throughput, memory use, and queue handoff.</p>
+            <div class="flex items-center gap-2 text-xs font-bold tracking-[0.14em] text-primary uppercase"><Activity size={15} aria-hidden="true" /> Performance lab</div>
+            <h1 class="mt-1 font-display text-3xl font-semibold tracking-tight text-wrap-balance text-foreground sm:text-4xl">Benchmark console</h1>
+            <p class="mt-2 max-w-2xl text-base leading-relaxed text-foreground/80">Run isolated Oxl workloads. Compare throughput, memory use, and queue handoff.</p>
           </div>
           <div class="flex items-center gap-2 text-xs text-muted-foreground">
             <span class={['size-2 rounded-full', error ? 'bg-destructive' : loading ? 'bg-warning' : 'bg-success']} aria-hidden="true" />
@@ -191,29 +191,29 @@ export function App() @{
               }
             </div>
 
-            <section id="dashboard-panel" role="tabpanel" aria-labelledby={`tab-${tab}`} tabIndex={0} class="space-y-4 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+            <section id="dashboard-panel" role="tabpanel" aria-labelledby={`tab-${tab}`} tabIndex={0} class="min-w-0 space-y-5 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
               @if (tab === 'overview') {
                 <>
                   <div class="grid gap-3 sm:grid-cols-3">
                     <KpiCards summary={summary} />
                   </div>
                   <div class="grid gap-4 2xl:grid-cols-[minmax(0,1.4fr)_minmax(16rem,0.8fr)]">
-                    <Panel title="Compute throughput" subtitle="Completed compute runs · iterations per second">
+                    <Panel title="Compute throughput" subtitle="Completed compute workloads · iterations per second. Hover or focus a point for run-level measurements.">
                       <TrendChart points={trend} />
                     </Panel>
                     <QueueSummary dispatchMs={summary.medianDispatchMs} drops={summary.dispatchDrops} slow={summary.slowDispatches} unavailable={summary.timingUnavailable} />
                   </div>
-                  <Panel title="Latest completed run" subtitle={lastCompleted ? `${lastCompleted.profile === 'memory' ? 'Memory' : 'Compute'} · ${formatRate(lastCompleted.iterations)} iterations · ${formatTime(lastCompleted.created_at)}` : 'Run a workload to see its measurements.'}>
+                  <Panel title="Latest completed run" subtitle={lastCompleted ? `Run #${lastCompleted.id} · ${lastCompleted.profile === 'memory' ? 'Memory' : 'Compute'} workload · ${formatRate(lastCompleted.iterations)} iterations · ${formatTime(lastCompleted.created_at)}` : 'Run a workload to see its measurements.'}>
                     @if (lastCompleted) {
                       <>
-                        <div class="grid gap-3 sm:grid-cols-4">
-                          <div><div class="text-xs text-muted-foreground">Wall time</div><div class="mt-1 font-mono text-lg tabular-nums">{formatDuration(lastCompleted.result?.elapsed_ms ?? 0)}</div></div>
-                          <div><div class="text-xs text-muted-foreground">CPU time</div><div class="mt-1 font-mono text-lg tabular-nums">{formatDuration(lastCompleted.result?.cpu_ms ?? 0)}</div></div>
-                          <div><div class="text-xs text-muted-foreground">Peak memory</div><div class="mt-1 font-mono text-lg tabular-nums">{formatMb(lastCompleted.result?.peak_rss_bytes ?? 0)}</div></div>
-                          <div><div class="text-xs text-muted-foreground">Throughput</div><div class="mt-1 font-mono text-lg tabular-nums">{lastCompleted.result?.iterations_per_second ? `${formatRate(lastCompleted.result.iterations_per_second)} it/s` : '—'}</div></div>
-                        </div>
+                        <dl class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                          <div class="rounded-lg border border-border bg-background/60 p-4"><dt class="text-sm font-medium text-foreground/80">Wall time</dt><dd class="mt-1 font-mono text-xl font-semibold tabular-nums text-foreground">{formatDuration(lastCompleted.result?.elapsed_ms ?? 0)}</dd></div>
+                          <div class="rounded-lg border border-border bg-background/60 p-4"><dt class="text-sm font-medium text-foreground/80">CPU time</dt><dd class="mt-1 font-mono text-xl font-semibold tabular-nums text-foreground">{formatDuration(lastCompleted.result?.cpu_ms ?? 0)}</dd></div>
+                          <div class="rounded-lg border border-border bg-background/60 p-4"><dt class="text-sm font-medium text-foreground/80">Peak memory</dt><dd class="mt-1 font-mono text-xl font-semibold tabular-nums text-foreground">{formatMb(lastCompleted.result?.peak_rss_bytes ?? 0)}</dd></div>
+                          <div class="rounded-lg border border-border bg-background/60 p-4"><dt class="text-sm font-medium text-foreground/80">Throughput</dt><dd class="mt-1 font-mono text-xl font-semibold tabular-nums text-foreground">{lastCompleted.result?.iterations_per_second ? `${formatRate(lastCompleted.result.iterations_per_second)} it/s` : '—'}</dd></div>
+                        </dl>
                         <details class="mt-4 border-t border-border pt-3">
-                          <summary class="cursor-pointer rounded py-1 text-sm font-medium text-primary focus-visible:outline-2 focus-visible:outline-ring">Show run pipeline</summary>
+                          <summary class="cursor-pointer rounded py-2 text-sm font-semibold text-primary focus-visible:outline-2 focus-visible:outline-ring">Show run pipeline</summary>
                           <div class="mt-3"><RunDetail run={lastCompleted} /></div>
                         </details>
                       </>
@@ -221,44 +221,51 @@ export function App() @{
                       <p class="text-sm text-muted-foreground">No completed measurements yet. Choose a workload to start your first run.</p>
                     }
                   </Panel>
-                  <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-muted/20 px-4 py-3 text-xs text-muted-foreground">
-                    <span>{`${summary.total} retained · ${summary.completed} complete · ${summary.active} active · ${summary.failed} failed`}</span>
-                    <span>Oxl process only · local host measurements</span>
+                  <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-4 py-3 text-sm">
+                    <span class="font-semibold text-foreground">{`${summary.total} retained · ${summary.completed} complete · ${summary.active} active · ${summary.failed} failed`}</span>
+                    <span class="text-muted-foreground">Process measurements only · local host</span>
                   </div>
                 </>
               } @else if (tab === 'runs') {
                 <div class="space-y-4">
                   <HistoryTable runs={runs} loading={loading} resetting={resetting} selectedId={selectedId} onSelect={setSelectedId} onRefresh={() => void refresh()} onReset={() => void resetHistory()} />
-                  <RunDetail run={selectedRun} />
+                  @if (selectedRun) {
+                    <RunDetail run={selectedRun} />
+                  } @else {
+                    <section class="rounded-xl border border-border bg-card px-5 py-8 text-center sm:px-8">
+                      <h2 class="font-display text-lg font-semibold text-foreground">Select a run to inspect its pipeline</h2>
+                      <p class="mx-auto mt-2 max-w-xl text-sm leading-relaxed text-muted-foreground">Choose any run above to see its queue stages, process measurements, timing quality, host, and Oxl version.</p>
+                    </section>
+                  }
                 </div>
               } @else {
                 <div class="space-y-4">
-                  <Panel title="Scale behaviour" subtitle="Iterations versus measured wall time. Axes scale to the retained results.">
+                  <Panel title="Scale behaviour" subtitle="Compare completed runs: iteration count (log scale) against measured wall time. Hover or focus a point for process metrics.">
                     <ScatterChart points={scatter} />
                   </Panel>
-                  <Panel title="Workload profiles" subtitle="Compare compute throughput and memory footprint by profile.">
+                  <Panel title="Workload profile comparison" subtitle="Median process wall time and throughput, with the highest observed memory use for each profile.">
                     <div class="grid gap-3 sm:grid-cols-2">
                       @for (const profile of breakdown; key profile.profile) {
                         <div class="rounded-lg border border-border bg-muted/20 p-4">
-                          <div class="flex items-center justify-between">
-                            <h3 class="font-semibold capitalize">{profile.profile as string}</h3>
-                            <span class="text-xs text-muted-foreground">{`${profile.count} complete`}</span>
+                          <div class="flex items-center justify-between gap-3">
+                            <h3 class="font-display text-lg font-semibold capitalize text-foreground">{profile.profile as string} workload</h3>
+                            <span class="text-sm font-medium text-muted-foreground">{`${profile.count} completed runs`}</span>
                           </div>
-                          <dl class="mt-3 grid grid-cols-3 gap-2 text-xs">
-                            <div><dt class="text-muted-foreground">Median wall</dt><dd class="mt-1 font-mono tabular-nums">{profile.medianWallMs !== null ? formatDuration(profile.medianWallMs) : '—'}</dd></div>
-                            <div><dt class="text-muted-foreground">Median throughput</dt><dd class="mt-1 font-mono tabular-nums">{profile.medianItps !== null ? `${formatRate(profile.medianItps)} it/s` : '—'}</dd></div>
-                            <div><dt class="text-muted-foreground">Peak memory</dt><dd class="mt-1 font-mono tabular-nums">{profile.peakRss > 0 ? formatMb(profile.peakRss) : '—'}</dd></div>
+                          <dl class="mt-4 grid gap-3 sm:grid-cols-3">
+                            <div class="rounded-md bg-background/50 p-3"><dt class="text-sm font-medium text-foreground/75">Median wall</dt><dd class="mt-1 font-mono text-sm font-semibold tabular-nums text-foreground">{profile.medianWallMs !== null ? formatDuration(profile.medianWallMs) : '—'}</dd></div>
+                            <div class="rounded-md bg-background/50 p-3"><dt class="text-sm font-medium text-foreground/75">Median throughput</dt><dd class="mt-1 font-mono text-sm font-semibold tabular-nums text-foreground">{profile.medianItps !== null ? `${formatRate(profile.medianItps)} it/s` : '—'}</dd></div>
+                            <div class="rounded-md bg-background/50 p-3"><dt class="text-sm font-medium text-foreground/75">Peak memory</dt><dd class="mt-1 font-mono text-sm font-semibold tabular-nums text-foreground">{profile.peakRss > 0 ? formatMb(profile.peakRss) : '—'}</dd></div>
                           </dl>
                         </div>
                       }
                     </div>
                   </Panel>
-                  <Panel title="Queue reliability" subtitle="Dispatch delays are measured from worker dispatch to process start.">
-                    <ul class="space-y-2 text-sm">
-                      <li class="rounded-lg border border-border bg-muted/20 p-3">{`${summary.dispatchDrops} runs took over 10 s to reach the worker and were recovered by reconciliation.`}</li>
-                      <li class="rounded-lg border border-border bg-muted/20 p-3">{`${summary.slowDispatches} runs had a 3–10 s handoff delay.`}</li>
-                      <li class="rounded-lg border border-border bg-muted/20 p-3">{`${summary.timingUnavailable} completed runs were below the timer's resolution and do not have reliable duration metrics.`}</li>
-                      <li class="rounded-lg border border-border bg-muted/20 p-3">{`${summary.failed} of ${summary.total} retained runs failed (${Math.round(summary.failureRate * 100)}%).`}</li>
+                  <Panel title="Queue reliability" subtitle="Worker dispatch to process start. Counts show when the SNS → SQS handoff needed recovery or was delayed.">
+                    <ul class="grid gap-3 sm:grid-cols-2">
+                      <li class="rounded-lg border border-border bg-background/60 p-4"><span class="block text-sm font-medium text-foreground/80">Recovered by reconciliation</span><strong class="mt-2 block font-mono text-2xl tabular-nums text-foreground">{summary.dispatchDrops}</strong><span class="mt-1 block text-sm leading-relaxed text-muted-foreground">Handoffs taking over 10 seconds.</span></li>
+                      <li class="rounded-lg border border-border bg-background/60 p-4"><span class="block text-sm font-medium text-foreground/80">Slow handoffs</span><strong class="mt-2 block font-mono text-2xl tabular-nums text-foreground">{summary.slowDispatches}</strong><span class="mt-1 block text-sm leading-relaxed text-muted-foreground">Dispatch taking 3–10 seconds.</span></li>
+                      <li class="rounded-lg border border-border bg-background/60 p-4"><span class="block text-sm font-medium text-foreground/80">Below timer resolution</span><strong class="mt-2 block font-mono text-2xl tabular-nums text-foreground">{summary.timingUnavailable}</strong><span class="mt-1 block text-sm leading-relaxed text-muted-foreground">Completed runs without reliable duration metrics.</span></li>
+                      <li class="rounded-lg border border-border bg-background/60 p-4"><span class="block text-sm font-medium text-foreground/80">Failed runs</span><strong class="mt-2 block font-mono text-2xl tabular-nums text-foreground">{`${summary.failed} / ${summary.total}`}</strong><span class="mt-1 block text-sm leading-relaxed text-muted-foreground">{`${Math.round(summary.failureRate * 100)}% of retained runs`}</span></li>
                     </ul>
                   </Panel>
                 </div>

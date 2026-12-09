@@ -68,7 +68,11 @@ export function summarize(runs: BenchmarkRun[]): RunSummary {
 export interface TrendPoint {
   id: string;
   t: number;
+  iterations: number;
   itps: number;
+  elapsedMs: number | null;
+  cpuMs: number | null;
+  peakRssBytes: number | null;
 }
 
 /** Throughput trend across completed compute runs, oldest first. */
@@ -76,13 +80,26 @@ export function throughputTrend(runs: BenchmarkRun[]): TrendPoint[] {
   return runs
     .filter((r) => r.status === 'completed' && r.profile === 'compute' && (r.result?.iterations_per_second ?? 0) > 0)
     .sort((a, b) => a.created_at - b.created_at)
-    .map((r) => ({ id: r.id, t: r.created_at, itps: r.result!.iterations_per_second! }));
+    .map((r) => ({
+      id: r.id,
+      t: r.created_at,
+      iterations: r.iterations,
+      itps: r.result!.iterations_per_second!,
+      elapsedMs: r.result?.elapsed_ms ?? null,
+      cpuMs: r.result?.cpu_ms ?? null,
+      peakRssBytes: r.result?.peak_rss_bytes ?? null,
+    }));
 }
 
 export interface ScatterPoint {
   id: string;
+  createdAt: number;
   iterations: number;
   elapsedMs: number;
+  cpuMs: number | null;
+  peakRssBytes: number | null;
+  itps: number | null;
+  timingAvailable: boolean;
   profile: 'compute' | 'memory';
 }
 
@@ -90,7 +107,17 @@ export interface ScatterPoint {
 export function scatterPoints(runs: BenchmarkRun[]): ScatterPoint[] {
   return runs
     .filter((r) => r.status === 'completed' && r.result && (r.result.elapsed_ms ?? 0) > 0)
-    .map((r) => ({ id: r.id, iterations: r.iterations, elapsedMs: r.result!.elapsed_ms!, profile: r.profile }));
+    .map((r) => ({
+      id: r.id,
+      createdAt: r.created_at,
+      iterations: r.iterations,
+      elapsedMs: r.result!.elapsed_ms!,
+      cpuMs: r.result?.cpu_ms ?? null,
+      peakRssBytes: r.result?.peak_rss_bytes ?? null,
+      itps: r.result?.iterations_per_second ?? null,
+      timingAvailable: r.result?.timing_available !== false,
+      profile: r.profile,
+    }));
 }
 
 /** Per-profile comparison: median wall time and total RSS high-water mark. */

@@ -36,6 +36,15 @@ test('overview desktop snapshot preserves KPI, queue, latest run and runner', as
     await visible(app.page.getByRole('heading', { name: 'Latest completed run' }));
     await visible(app.page.getByRole('heading', { name: 'Run a benchmark' }));
     await screenshotSnapshot(app.page, 'oxidean-dashboard-desktop.png');
+    const tooltip = app.page.locator('[data-chart-tooltip="e2e-1001"]');
+    const point = app.page.locator('svg[role="group"] g[role="img"] circle[fill="transparent"]').first();
+    await point.hover();
+    await app.page.waitForFunction(() => getComputedStyle(document.querySelector('[data-chart-tooltip="e2e-1001"]')!).opacity === '1');
+    expect(await tooltip.textContent()).toContain('25,000,000 iterations/sec');
+    expect(await tooltip.textContent()).toContain('wall 40 ms');
+    expect(await tooltip.textContent()).toContain('CPU 30 ms');
+    await point.focus();
+    await app.page.waitForFunction(() => getComputedStyle(document.querySelector('[data-chart-tooltip="e2e-1001"]')!).opacity === '1');
   } finally {
     await app.close();
   }
@@ -47,9 +56,16 @@ test('history and insights screenshots cover metrics and bottleneck views', asyn
     await app.page.goto(app.origin);
     await app.page.getByRole('tab', { name: 'Run history' }).click();
     await visible(app.page.getByRole('columnheader', { name: 'Peak RSS' }));
+    await visible(app.page.getByRole('heading', { name: 'Run history' }));
     await screenshotSnapshot(app.page, 'oxidean-dashboard-history.png');
     await app.page.getByRole('tab', { name: 'Insights' }).click();
     await visible(app.page.getByRole('heading', { name: 'Scale behaviour' }));
+    const scalePoint = app.page.locator('svg[role="group"] g[role="img"] circle[fill="transparent"]').first();
+    await scalePoint.hover();
+    await app.page.waitForFunction(() => getComputedStyle(document.querySelector('[data-chart-tooltip="e2e-1001"]')!).opacity === '1');
+    expect(await app.page.locator('[data-chart-tooltip="e2e-1001"]').textContent()).toContain('1,000,000 iterations');
+    await scalePoint.focus();
+    await app.page.waitForFunction(() => getComputedStyle(document.querySelector('[data-chart-tooltip="e2e-1001"]')!).opacity === '1');
     await screenshotSnapshot(app.page, 'oxidean-dashboard-insights.png');
   } finally {
     await app.close();
@@ -75,7 +91,7 @@ test('history shows all metrics and rows work with keyboard selection', async ()
   try {
     await app.page.goto(app.origin);
     await app.page.getByRole('tab', { name: 'Run history' }).click();
-    for (const label of ['Iterations', 'Wall', 'CPU', 'Peak RSS', 'Throughput', 'Timing', 'Exit']) await visible(app.page.getByRole('columnheader', { name: label }));
+    for (const label of ['Iterations', 'Wall time', 'CPU time', 'Peak RSS', 'Throughput', 'Timing', 'Exit code']) await visible(app.page.getByRole('columnheader', { name: label }));
     const row = app.page.getByRole('button', { name: 'Inspect run e2e-1001' });
     await row.focus();
     await app.page.keyboard.press('Enter');
@@ -115,14 +131,15 @@ test('mobile overview snapshot stays within viewport width', async () => {
   }
 });
 
-test('insights displays workload populations and queue timing diagnostics', async () => {
+test('insights displays profile scaling and readable queue diagnostics', async () => {
   const app = await startApp();
   try {
     await app.page.goto(app.origin);
     await app.page.getByRole('tab', { name: 'Insights' }).click();
     await visible(app.page.getByRole('heading', { name: 'Scale behaviour' }));
-    await visible(app.page.getByRole('heading', { name: 'Workload profiles' }));
-    await visible(app.page.getByText(/below the timer's resolution/));
+    await visible(app.page.getByRole('heading', { name: 'Workload profile comparison' }));
+    await visible(app.page.getByText(/Handoffs taking over 10 seconds/));
+    await visible(app.page.getByText('Below timer resolution'));
   } finally {
     await app.close();
   }

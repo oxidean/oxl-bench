@@ -8,8 +8,8 @@ import { KpiCards } from '../src/components/KpiCards.tsrx';
 import { RunDetail } from '../src/components/RunDetail.tsrx';
 import { StatusBadge } from '../src/components/StatusBadge.tsrx';
 import { TrendChart } from '../src/components/TrendChart.tsrx';
+import { ScatterChart } from '../src/components/ScatterChart.tsrx';
 import { summarize } from '../src/lib/stats';
-
 configure({ asyncUtilTimeout: 1000 });
 setIsOctaneActEnvironment(true);
 
@@ -58,10 +58,19 @@ test('failed low-resolution run retains failed status, RSS, exit and timing avai
   expect(view.container.textContent).toContain('1');
 });
 
-test('throughput chart render snapshot preserves the trend and accessible chart name', () => {
-  const view = snapshot(TrendChart, { points: [{ id: '1001', t: 1_800_000_000_000, itps: 25_000_000 }, { id: '1002', t: 1_800_000_001_000, itps: 30_000_000 }] });
+test('throughput chart snapshot exposes run metrics through focusable point tooltips', () => {
+  const view = snapshot(TrendChart, { points: [{ id: '1001', t: 1_800_000_000_000, iterations: 1_000_000, itps: 25_000_000, elapsedMs: 40, cpuMs: 30, peakRssBytes: 1_500_000 }, { id: '1002', t: 1_800_000_001_000, iterations: 2_000_000, itps: 30_000_000, elapsedMs: 55, cpuMs: 35, peakRssBytes: 2_000_000 }] });
   expect(view.container.innerHTML).toMatchSnapshot();
-  expect(view.container.querySelector('svg')?.getAttribute('aria-label')).toContain('Throughput trend');
+  expect(view.container.querySelector('[data-chart-tooltip="1001"]')?.textContent).toContain('25,000,000 iterations/sec');
+  expect(view.container.querySelector('[data-chart-tooltip="1001"]')?.textContent).toContain('CPU 30 ms');
+});
+
+test('scale chart exposes axes and full per-run process tooltips', () => {
+  const view = snapshot(ScatterChart, { points: [{ id: '2001', createdAt: 1_800_000_000_000, iterations: 1_000_000, elapsedMs: 40, cpuMs: 30, peakRssBytes: 1_500_000, itps: 25_000_000, timingAvailable: true, profile: 'compute' }] });
+  expect(view.container.innerHTML).toMatchSnapshot();
+  expect(view.container.querySelector('[data-chart-tooltip="2001"]')?.textContent).toContain('40 ms wall');
+  expect(view.container.querySelector('[data-chart-tooltip="2001"]')?.textContent).toContain('1.4 MB peak');
+  expect(view.getByRole('img', { name: /Run 2001.*1,000,000.*40 ms.*30 ms.*1.4 MB/ }).getAttribute('tabindex')).toBe('0');
 });
 
 test('status badge snapshot covers all user-visible status labels', () => {

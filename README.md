@@ -21,9 +21,9 @@ fan-out. Suspended API handlers keep slow AWS calls from blocking the server.
 - `web/` — Octane + Vite SPA styled entirely with Tailwind utilities
   (tokens in `web/src/styles.css` via `@theme`; no custom component CSS).
   Tabbed views: Overview (KPIs, throughput trend, queue health, latest-run
-  pipeline), Runs (history table + per-run pipeline detail), Insights
-  (scale scatter, profile comparison, reliability diagnostics), plus a
-  persistent Benchmark Runner sidebar and a history Reset action.
+  measurements), Runs (high-contrast result table + per-run pipeline detail),
+  Insights (scaling chart with hover/focus metric tooltips, profile comparison,
+  and queue diagnostics), plus a persistent Benchmark Runner and history reset.
   `DELETE /api/runs` clears the history (the Reset button calls it).
 - `compose.yaml` — Floci (AWS emulator) on `127.0.0.1:4566`, persistent
   state in `.local/floci-data/` (gitignored).

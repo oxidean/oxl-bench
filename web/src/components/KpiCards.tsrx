@@ -2,17 +2,17 @@ import { Activity, Cpu, Rocket } from '@octanejs/lucide';
 import type { RunSummary } from '../lib/stats';
 import { formatRate } from '../lib/format';
 
-const LABEL_CLASS = 'text-[11px] font-semibold tracking-wide text-muted-foreground uppercase';
-const VALUE_CLASS = 'mt-1 font-display text-2xl font-semibold tabular-nums text-foreground';
+const LABEL_CLASS = 'text-sm font-bold tracking-wide text-foreground/80 uppercase';
+const VALUE_CLASS = 'mt-1.5 font-display text-3xl font-semibold tabular-nums text-foreground';
 
 function MetricCard(props: { label: string; value: string; detail: string; icon: typeof Activity; tone?: string }) @{
-  <article class="min-w-0 rounded-lg border border-border bg-card p-3.5 sm:p-4">
+  <article class="min-w-0 rounded-xl border border-border bg-card p-4 shadow-sm sm:p-5">
     <div class="flex items-center justify-between gap-2">
       <h3 class={LABEL_CLASS}>{props.label as string}</h3>
-      <props.icon size={15} class={props.tone ?? 'text-primary'} aria-hidden="true" />
+      <props.icon size={16} class={props.tone ?? 'text-primary'} aria-hidden="true" />
     </div>
     <div class={VALUE_CLASS}>{props.value as string}</div>
-    <p class="mt-1 min-h-5 text-xs leading-snug text-muted-foreground">{props.detail as string}</p>
+    <p class="mt-2 min-h-5 text-sm leading-snug text-muted-foreground">{props.detail as string}</p>
   </article>
 }
 

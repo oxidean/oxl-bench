@@ -50,8 +50,8 @@ export function RunnerPanel(props: { onStart: (profile: BenchmarkProfile, iterat
   <Card>
     <div class="flex items-start justify-between gap-2 p-4 pb-3 sm:p-5 sm:pb-3">
       <div>
-        <h2 class="flex items-center gap-2 font-display text-lg font-semibold text-foreground"><Zap size={16} class="text-primary" aria-hidden="true" /> Run a benchmark</h2>
-        <p class="mt-1 text-sm text-muted-foreground">Choose what to measure.</p>
+        <h2 class="flex items-center gap-2 font-display text-xl font-semibold tracking-tight text-foreground"><Zap size={17} class="text-primary" aria-hidden="true" /> Run a benchmark</h2>
+        <p class="mt-1.5 text-sm leading-relaxed text-muted-foreground">Choose what to measure.</p>
       </div>
       @if (props.activeCount > 0) { <span role="status" class="rounded-full border border-running/40 bg-running/10 px-2 py-1 text-xs text-running">{`${props.activeCount} active`}</span> }
     </div>
@@ -60,30 +60,29 @@ export function RunnerPanel(props: { onStart: (profile: BenchmarkProfile, iterat
       <legend class="sr-only">Workload preset</legend>
       @for (const item of OPTIONS; key item.id) {
         @if (item.id === 'custom') {
-          <div class={['rounded-xl border p-3 transition-colors', selected === item.id ? 'border-primary/60 bg-primary/5' : 'border-border bg-muted/20']}>
+          <div class={['rounded-xl border p-4 transition-colors', selected === item.id ? 'border-primary/60 bg-primary/5' : 'border-border bg-muted/20']}>
             <label class="flex cursor-pointer items-start gap-3">
               <input type="radio" name="workload" value="custom" checked={selected === item.id} onChange={() => select(item.id)} class="mt-1 size-4 accent-primary" />
               <span class="min-w-0 flex-1">
-                <span class="flex items-center justify-between gap-3"><span class="font-semibold text-foreground">Custom compute</span><span class="text-[11px] text-muted-foreground">1k–20M</span></span>
-                <span class="mt-0.5 block text-xs text-muted-foreground">Set an exact iteration count.</span>
+                <span class="flex items-center justify-between gap-3"><span class="font-semibold text-foreground">Custom compute</span><span class="text-xs font-medium text-muted-foreground">1k–20M</span></span>
+                <span class="mt-1 block text-sm text-muted-foreground">Set an exact iteration count.</span>
               </span>
             </label>
             @if (selected === 'custom') {
               <div class="mt-3 pl-7">
-                <label for="custom-iterations" class="mb-1 block text-xs font-medium text-muted-foreground">Iterations</label>
+                <label for="custom-iterations" class="mb-1 block text-sm font-medium text-foreground/80">Iterations</label>
                 <Input id="custom-iterations" name="iterations" type="number" inputmode="numeric" autocomplete="off" min={MIN_ITERATIONS} max={MAX_ITERATIONS} step={1000} value={iterations} onInput={onIterations} aria-describedby="runner-note" aria-invalid={!customValid} class="w-full font-mono tabular-nums" />
-                @if (!customValid) { <p class="mt-1 text-xs text-destructive" role="alert">Enter a whole number from 1,000 to 20,000,000.</p> }
               </div>
             }
           </div>
         } @else {
-          <label class={['flex min-h-16 cursor-pointer items-start gap-3 rounded-xl border p-3 transition-colors focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-ring', selected === item.id ? 'border-primary/60 bg-primary/5' : 'border-border bg-muted/20 hover:border-ring/50']}>
+          <label class={['flex min-h-[76px] cursor-pointer items-start gap-3 rounded-xl border p-4 transition-colors focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-ring', selected === item.id ? 'border-primary/60 bg-primary/5' : 'border-border bg-muted/20 hover:border-ring/50']}>
             <input type="radio" name="workload" value={item.id} checked={selected === item.id} onChange={() => select(item.id)} class="mt-1 size-4 shrink-0 accent-primary" />
             <span class="min-w-0 flex-1">
-              <span class="flex items-center justify-between gap-2"><span class="font-semibold text-foreground">{item.name as string}</span><span class="rounded border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground">{item.measure as string}</span></span>
-              <span class="mt-0.5 block text-xs text-muted-foreground">{item.description as string}</span>
+              <span class="flex items-center justify-between gap-2"><span class="font-semibold text-foreground">{item.name as string}</span><span class="rounded border border-border bg-background/50 px-2 py-1 text-xs font-medium text-foreground/80">{item.measure as string}</span></span>
+              <span class="mt-1 block text-sm leading-relaxed text-muted-foreground">{item.description as string}</span>
             </span>
-            <span class="shrink-0 text-right font-mono text-xs font-semibold tabular-nums text-primary">{formatRate(item.iterations ?? 0)}<span class="ml-1 font-sans font-normal text-muted-foreground">iters</span></span>
+            <span class="shrink-0 text-right font-mono text-sm font-semibold tabular-nums text-primary">{formatRate(item.iterations ?? 0)}<span class="ml-1 font-sans font-medium text-foreground/70">iters</span></span>
           </label>
         }
       }

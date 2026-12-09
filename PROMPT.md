@@ -155,23 +155,27 @@ run KPIs and throughput trend.
 
 ## Current UI work and verification
 
-The SPA refresh keeps the existing Oxidean-dark / coral / teal styling and
-all recorded metrics. The overview groups completion/failure KPIs, throughput,
-queue handoff health, and latest-run measurements; Run history preserves every
-result column and reset; Insights compares scaling by workload profile. Low
-timer-resolution runs are counted separately rather than treated as reliable
-timings. All custom component styles remain Tailwind utilities/tokens.
+The SPA refresh keeps Oxidean-dark/coral/teal styling, all existing metrics,
+and Tailwind-only component styling. Overview groups completion/failure KPIs,
+throughput, queue health, and latest-run measurements. Run history keeps every
+result column and reset action, with improved row and heading contrast.
+Insights compares scale and workload profiles. Both charts now provide
+per-point hover and keyboard-focus tooltips; throughput tooltips include
+iteration count, wall and CPU time, and peak RSS. Scale-chart tooltips include
+profile, run time, iterations, wall and CPU time, RSS, and timing quality.
 
-SPA package management and test scripts now use Bun. `web/bun.lock` is the
-lockfile. `bun run test` runs unit, API, Octane render-snapshot, and Playwright
-browser workflows. The browser suite builds the SPA and serves static assets
-from `dist/` through an ephemeral Node HTTP server with deterministic API
-fixtures; it stores desktop, mobile, history, and insights screenshots under
-`web/tests/snapshots/`. Refresh images with `UPDATE_SNAPSHOTS=1 bun run
-test:browser` and Octane markup snapshots with `bun run test:render
+SPA package management and tests use Bun. `web/bun.lock` is the lockfile.
+`bun run test` runs unit, API integration, Octane render snapshots, and
+Playwright browser workflows. Browser tests build the SPA and serve static
+assets from `dist/` through an ephemeral Node HTTP server with deterministic
+API fixtures. Desktop, mobile, history, and insights screenshots live in
+`web/tests/snapshots/`; refresh them with `UPDATE_SNAPSHOTS=1 bun run
+test:browser`, and refresh markup snapshots with `bun run test:render
 --update-snapshots`.
 
-Verified during the UI refresh: frozen Bun install, TypeScript check, unit,
-integration, render snapshot tests, production Vite build, seven browser UI
-tests, and live Chromium overview render. Run the full `bun run test` after
-any final edit. No commit or push has been made for this refresh.
+The follow-up passed a frozen Bun install, typecheck, 6 unit tests, 3 API
+integration tests, 7 Octane render tests with 10 snapshots, 7 browser tests
+including pointer and keyboard chart tooltip interactions, and a production
+build. Desktop, mobile, history, and insights browser snapshots were updated;
+live Chromium verified the overview and insights surface. No commit or push has
+been made for this follow-up.
