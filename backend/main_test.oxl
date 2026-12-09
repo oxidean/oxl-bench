@@ -118,7 +118,6 @@ fn test_item_row_round_trips_attr_map() {
     testing.expect_streq(row_field(row, 5), "{\"elapsed_ms\":30}", "round trip result")
     testing.expect_streq(row_field(row, 0), "1796740023199", "round trip id")
     testing.expect_streq(row_field(row, 2), "completed", "round trip status")
-    testing.expect_streq(row_field(row, 5), "{\"elapsed_ms\":30}", "round trip result")
 }
 
 fn test_rows_json_shapes_run_list() {
@@ -135,6 +134,33 @@ fn test_rows_json_shapes_run_list() {
     testing.expect(pl != nil && pl.kind == 4, "pipeline attached")
 }
 
+
+fn test_delete_table_response_ok() {
+    testing.expect(delete_table_response_ok("{\"TableDescription\":{}}\n200"), "successful delete accepted")
+    testing.expect(delete_table_response_ok("{\"__type\":\"ResourceNotFoundException\"}\n400"), "missing table accepted")
+    testing.expect(!delete_table_response_ok("{\"__type\":\"ValidationException\"}\n400"), "other client error rejected")
+    testing.expect(!delete_table_response_ok("{\"message\":\"server error\"}\n500"), "server error rejected")
+    testing.expect(!delete_table_response_ok("{\"__type\":\"ValidationException\"}\n200"), "malformed success rejected")
+    testing.expect(!delete_table_response_ok("curl failed"), "malformed response rejected")
+}
+
+fn test_run_id_from_message() {
+    testing.expect_streq(run_id_from_message("{\"run_id\":\"12345\"}"), "12345", "raw message")
+    testing.expect_streq(run_id_from_message("{\"Type\":\"Notification\",\"Message\":\"{\\\"run_id\\\":\\\"67890\\\"}\"}"), "67890", "SNS envelope")
+    testing.expect_streq(run_id_from_message("not json"), "", "malformed message")
+    testing.expect_streq(run_id_from_message("{\"other\":true}"), "", "missing id")
+}
+
+fn test_run_request_validation() {
+    testing.expect(route(App{}, "POST", "/api/runs", "[]").status == 400, "non-object body rejected")
+    testing.expect(route(App{}, "POST", "/api/runs", "{").status == 400, "malformed JSON rejected")
+    testing.expect(route(App{}, "POST", "/api/runs", "{\"profile\":7}").status == 400, "non-string profile rejected")
+    testing.expect(route(App{}, "POST", "/api/runs", "{\"profile\":\"disk\"}").status == 400, "unknown profile rejected")
+    testing.expect(route(App{}, "POST", "/api/runs", "{\"iterations\":\"1000\"}").status == 400, "string iterations rejected")
+    testing.expect(route(App{}, "POST", "/api/runs", "{\"iterations\":1.5}").status == 400, "fractional iterations rejected")
+    testing.expect(route(App{}, "POST", "/api/runs", "{\"iterations\":999}").status == 400, "too few iterations rejected")
+    testing.expect(route(App{}, "POST", "/api/runs", "{\"iterations\":20000001}").status == 400, "too many iterations rejected")
+}
 fn main() {
     test_row_field()
     test_valid_run_id()
@@ -144,5 +170,7 @@ fn main() {
     test_row_json_includes_pipeline_timestamps()
     test_item_row_round_trips_attr_map()
     test_rows_json_shapes_run_list()
+    test_delete_table_response_ok()
+    test_run_request_validation()
     println("backend tests: all passed")
 }

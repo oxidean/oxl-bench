@@ -82,6 +82,14 @@ fn queue_arn(qurl: str) -> str {
     return "arn:aws:sqs:us-east-1:000000000000:" + queue_name
 }
 
+fn queue_attrs() -> []aws.Pair {
+    attrs := mkslice(aws.Pair, 2)
+    attrs[0] = aws.Pair{k: "VisibilityTimeout", v: "900"}
+    attrs[1] = aws.Pair{k: "ReceiveMessageWaitTimeSeconds", v: "20"}
+    return attrs
+}
+
+
 // am1 builds a one-pair AttrMap (keys/vals for expressions and keys)
 fn am1(k: str, v: dynamodb.AttrV) -> own dynamodb.AttrMap {
     m := new(dynamodb.AttrMap)
@@ -212,23 +220,48 @@ fn ddb_init() -> bool {
     return false
 }
 
-// ddb_reset recreates the table (the API's reset flow) — deleting and
-// creating is instant and leaves a clean schema behind. The extra/aws SDK
-// has no DeleteTable op, so the delete goes through a one-shot curl call.
+// DeleteTable is not yet exposed by extra/aws (#332). Floci returns 200
+// when the table is deleted and 400/ResourceNotFoundException if it was
+// already absent; all other responses must fail the reset.
+fn delete_table_response_ok(response: str) -> bool {
+    if len(response) < 3 { return false }
+    code_start := len(response) - 3
+    [status, e] = strconv.atoi(substr(response, code_start, len(response)))
+    if e != nil || code_start == 0 { return false }
+    body := substr(response, 0, code_start - 1)
+    payload := json.jparse(body)
+    if status == 200 {
+        table := json.jget(payload, "TableDescription")
+        return payload.kind == 4 && table != nil && table.kind == 4
+    }
+    if status != 400 { return false }
+    code := json.jget(payload, "__type")
+    return payload.kind == 4 && code != nil && code.kind == 3 && strings.contains(code.s, "ResourceNotFoundException")
+}
+
+// ddb_reset recreates the table (the API's reset flow). The response body
+// and HTTP status are checked before creating a new table; otherwise a
+// failed delete could be masked by CreateTable's ResourceInUse response.
 fn ddb_reset() -> bool {
-    argv := mkslice(str, 10)
-    argv[0] = "-s"
-    argv[1] = "-X"
-    argv[2] = "DELETE"
-    argv[3] = endpoint() + "/"
-    argv[4] = "-d"
-    argv[5] = "{\"TableName\":\"" + table_name + "\"}"
-    argv[6] = "-H"
-    argv[7] = "X-Amz-Target: DynamoDB_20120810.DeleteTable"
+    argv := mkslice(str, 14)
+    argv[0] = "-sS"
+    argv[1] = "--max-time"
+    argv[2] = "5"
+    argv[3] = "-X"
+    argv[4] = "POST"
+    argv[5] = endpoint() + "/"
+    argv[6] = "-d"
+    argv[7] = "{\"TableName\":\"" + table_name + "\"}"
     argv[8] = "-H"
-    argv[9] = "content-type: application/x-amz-json-1.0"
+    argv[9] = "X-Amz-Target: DynamoDB_20120810.DeleteTable"
+    argv[10] = "-H"
+    argv[11] = "content-type: application/x-amz-json-1.0"
+    argv[12] = "-w"
+    argv[13] = "\\n%{http_code}"
     command := exec.cmd("curl", argv)
-    [_out, e] = command.output()
+    [out, e] = command.output()
+    if e != nil || out.status != 0 { return false }
+    if !delete_table_response_ok(out.stdout as str) { return false }
     return ddb_init()
 }
 
@@ -377,22 +410,43 @@ fn publish_run(id: str) -> bool {
 fn ensure_queue() -> bool {
     [scl, se] = sqscl()
     if se != nil { return false }
-    [qurl, qe] = scl.create_queue(queue_name, mkslice(aws.Pair, 0))
+    [qurl, qe] = scl.create_queue(queue_name, queue_attrs())
     if qe != nil { return false }
     [ncl, ne] = snscl()
     if ne != nil { return false }
     [tarn, te] = ncl.create_topic(topic_name)
     if te != nil { return false }
-    [subs, se2] = ncl.list_subscriptions_by_topic(tarn, "")
-    if se2 != nil { return false }
     qarn := queue_arn(qurl)
-    i := 0
-    for i < len(subs.subs) {
-        if subs.subs[i].endpoint == qarn { return true }
-        i = i + 1
+    token := ""
+    found := false
+    more := true
+    for more {
+        [subs, se2] = ncl.list_subscriptions_by_topic(tarn, token)
+        if se2 != nil { return false }
+        i := 0
+        for i < len(subs.subs) {
+            if subs.subs[i].endpoint == qarn { found = true }
+            i = i + 1
+        }
+        token = subs.next_token
+        more = len(token) > 0
     }
+    if found { return true }
     [_sarn, se3] = ncl.subscribe(tarn, "sqs", qarn)
     return se3 == nil
+}
+fn run_id_from_message(body: str) -> str {
+    message := json.jparse(body)
+    if message.kind != 4 { return "" }
+    value := json.jget(message, "run_id")
+    if value != nil && value.kind == 3 { return value.s }
+    wrapped := json.jget(message, "Message")
+    if wrapped == nil || wrapped.kind != 3 { return "" }
+    inner := json.jparse(wrapped.s)
+    if inner.kind != 4 { return "" }
+    value = json.jget(inner, "run_id")
+    if value != nil && value.kind == 3 { return value.s }
+    return ""
 }
 
 // reconcile_stuck re-dispatches runs whose fan-out delivery lagged or got
@@ -521,11 +575,17 @@ fn (a App) route(method: str, raw_path: str, body: str) -> http.Resp {
         if payload.kind != 4 { return error_response(400, "request body must be a JSON object") }
         profile_node := json.jget(payload, "profile")
         profile := "compute"
-        if profile_node != nil && profile_node.kind == 3 { profile = profile_node.s }
+        if profile_node != nil {
+            if profile_node.kind != 3 { return error_response(400, "profile must be a string") }
+            profile = profile_node.s
+        }
         if profile != "compute" && profile != "memory" { return error_response(400, "profile must be compute or memory") }
         value := json.jget(payload, "iterations")
         iterations := 1000000
-        if value != nil && value.kind == 2 { iterations = value.i }
+        if value != nil {
+            if value.kind != 2 { return error_response(400, "iterations must be an integer") }
+            iterations = value.i
+        }
         if iterations < 1000 || iterations > max_iterations {
             return error_response(400, "iterations must be between 1000 and " + itoa(max_iterations))
         }
@@ -552,7 +612,7 @@ fn worker_loop() {
     if !ensure_queue() { println("worker: ensure_queue failed"); exit(1) }
     [scl, se] = sqscl()
     if se != nil { println("worker: sqs client failed"); exit(1) }
-    [qurl, qe2] = scl.create_queue(queue_name, mkslice(aws.Pair, 0))
+    [qurl, qe2] = scl.create_queue(queue_name, queue_attrs())
     if qe2 != nil { println("worker: queue url failed"); exit(1) }
     println("worker: consuming " + qurl)
     for true {
@@ -563,15 +623,12 @@ fn worker_loop() {
         // delivery is a no-op
         reconcile_stuck()
         // receive + process one page of SQS messages
-        [msgs, me] = scl.receive_message(qurl, 5, 0)
+        [msgs, me] = scl.receive_message(qurl, 5, 1)
         if me == nil {
             i := 0
             for i < len(msgs.msgs) {
                 msg := msgs.msgs[i]
-                message := json.jparse(msg.body)
-                value := json.jget(message, "run_id")
-                id := ""
-                if value != nil && value.kind == 3 { id = value.s }
+                id := run_id_from_message(msg.body)
                 row := id_row(id)
                 if len(row) > 0 && row_field(row, 2) != "completed" && row_field(row, 2) != "failed" {
                     process_run(id, row_field(row, 3), atoi(row_field(row, 4)))

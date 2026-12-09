@@ -10,17 +10,18 @@ AWS emulation (SNS → SQS → DynamoDB). Repo: `github.com/oxidean/oxl-fullstac
 
 ## Migration state: SQLite → DynamoDB via Floci (COMPLETE)
 
-- `backend/main.oxl` storage layer rewritten to DynamoDB (`bench-runs` table, base key
-  `id`, GSI `list-index` (gsi1pk="runs", created_at) for history, GSI `status-index`
-  (status, created_at) for publish/dispatch queues + reconciliation). Unsigned requests
-  work against Floci (JSON 1.0, `X-Amz-Target: DynamoDB_20120810.*`).
-- Pipeline stage timestamps (`dispatched_at`, `started_at`, `finished_at`) recorded per
-  status transition — power the UI's pipeline panel.
-- Architecture constraint discovered: **a `http.Handler.route` that does network I/O
-  becomes transitive-suspendable and cannot satisfy the `http.Handler` interface**
-  (interfaces can't declare `susp`; `net.dial_timeout` propagates the mark). Fix:
-  API/worker split — the API never touches Floci (file inbox WAL + snapshot read
-  model, see the architecture note in README.md).
+- `backend/main.oxl` stores runs in DynamoDB (`bench-runs` table, base key
+  `id`, GSI `list-index` (gsi1pk="runs", created_at) for history, GSI
+  `status-index` (status, created_at) for publish/dispatch queues and
+  reconciliation). Both API and worker use vendored `extra/aws` clients
+  with SigV4 against Floci.
+- The API calls DynamoDB in-process for POST/GET/DELETE `/api/runs`.
+  Suspendable `http.Handler.route` support in oxl 0.33.x removed the old
+  API/worker file inbox + snapshot transport.
+- The worker owns SNS publish, SQS receive, benchmark execution and the
+  at-least-once reconciler for Floci's silently dropped fan-outs.
+- Pipeline stage timestamps (`dispatched_at`, `started_at`, `finished_at`)
+  are recorded per status transition and power the UI's pipeline panel.
 
 ## RESOLVED: queued runs never reached completed
 
@@ -39,6 +40,27 @@ Verified end-to-end: compute and memory runs both reach `completed` with
 pipeline timestamps populated; reset clears everything. Keep the notes
 below — they explain the emulator quirks and debugging workflow.
 
+## Latest follow-up: input validation, reset handling, and live data
+
+The API rejects malformed JSON, non-string profiles, non-integer iteration
+counts, unsupported profiles, and out-of-range iterations with HTTP 400.
+SNS messages accept both raw-delivery bodies and standard SNS envelopes.
+The worker's queue creation uses the configured 900-second visibility and
+20-second queue receive defaults; each receive explicitly asks for a 1-second
+wait because `extra/aws/sqs` cannot yet express `WaitTimeSeconds=0` (#334).
+
+Reset uses bounded `curl -X POST` with the DynamoDB JSON 1.0 `DeleteTable`
+target (HTTP DELETE is wrong for this protocol). It checks curl exit status,
+HTTP status, and parsed response shape/error code before recreating the table.
+`extra/aws` still has no DeleteTable method (#332).
+
+**Local Floci data-loss incident:** while probing DeleteTable against the live
+Floci endpoint, I accidentally deleted `bench-runs` and its 22 prior runs.
+The API correctly returned 500 while the raw fallback used the wrong HTTP
+method; I manually recreated the table schema, fixed the method, and verified
+the reset endpoint. A fresh compute run completed with metrics and stage
+timestamps; current local history contains that single recovery run. The
+previous 22 run records cannot be recovered from the API.
 ## Architecture (current)
 
 The API talks to DynamoDB IN-PROCESS (oxl 0.33.4 susp route handlers +
@@ -49,15 +71,6 @@ queued older than 10 s — Floci's SNS→SQS fan-out silently drops messages).
 Dispatch latency is bounded by the 10 s reconcile window when the direct
 publish stalls (Floci concurrency quirk).
 
-## Upstream issues (filed)
-
-- #298 (susp handlers), #299 (custom headers), #300 (jq on stream) — all
-  fixed in 0.33.x; verified and commented on each
-- #332 — extra/aws DynamoDB client missing DeleteTable (reset flow uses a
-  raw curl call as a workaround)
-- #333 — extra/aws AttrMap ownership ergonomics (own-returning constructors
-  fight value-param call sites; we build maps by hand in tests)
-
 ## Observation: idle API process exits silently after a few minutes
 
 The bench-api HTTP server process sometimes exits CLEANLY (no crash report,
@@ -65,7 +78,7 @@ no log output) after a few minutes of idle time, while the worker survives.
 Suspected oxl runtime behavior: the serve loop's poll machine may be treated
 as completed when inner tasks drain. Workaround: restart the pair (or run
 `scripts/dev.sh`, which keeps them attached to a long-lived shell). If it
-reproduces on stock oxl examples, it is worth its own upstream issue.
+reproduces on stock oxl examples, file an upstream issue with a minimal repro.
 
 ## Floci quirks and debugging notes (still relevant)
 1. Watch for Floci emulator wedging: worker polls SQS every 0.5 s; Floci (long up)
@@ -88,19 +101,24 @@ reproduces on stock oxl examples, it is worth its own upstream issue.
   "import json;json.loads(open('...').read())"`).
 - Floci quirks: SNS→SQS fan-out silently drops messages (mitigated by
   `reconcile_stuck`, at-least-once); killing a client mid-long-poll wedges that queue's
-  receive path permanently (worker uses short polling, `WaitTimeSeconds=0`); recreating
-  a queue/topic under the same name corrupts state (wipe `.local/floci-data/` +
+  receive path permanently. The worker requests a one-second wait; `extra/aws/sqs`
+  currently omits `WaitTimeSeconds` for zero, so true short polling is not expressible
+  when the queue default is long polling (upstream issue #334). Recreating a
+  queue/topic under the same name can leave stale state (wipe `.local/floci-data/` +
   `scripts/aws-setup.sh`).
 - oxl `for` loops have no C-style init form: `i := 0; for i < n { ... i = i + 1 }`.
-- oxl interfaces cannot declare `susp` methods; suspendability propagates transitively
-  through call edges.
+- `http.Handler` declares `susp route`; regular implementations may remain
+  non-suspending or suspend transitively through network calls.
 
 ## Upstream issues filed (oxidean/oxl)
 
-- #298 `std/net/http` cannot set custom request headers (blocks DynamoDB JSON 1.0)
-- #299 HTTP server handlers cannot perform network I/O (suspend mark + interface)
-- #300 proposal: `oxl/extra` AWS SDK package (query/JSON 1.0/REST clients, SigV4)
-- Draft texts also in `.local/drafts/`.
+- #298: `std/net/http` custom request headers — closed; verified adopted.
+- #299: suspendable HTTP handlers — closed; verified adopted.
+- #300: AWS service SDKs (`extra/aws`) — closed; vendored dependency adopted.
+- #332: missing DynamoDB `DeleteTable`; reset uses bounded curl.
+- #333: `AttrMap` ownership ergonomics feedback.
+- #334: `extra/aws/sqs` cannot explicitly request `WaitTimeSeconds=0`.
+
 
 ## Run stack
 
@@ -131,5 +149,6 @@ for _ in range(15):
 print(d["status"], d["result"])
 ```
 
-Expected when the open bug is fixed: `completed` with elapsed_ms/itps/rss and
-pipeline timestamps populated; UI (127.0.0.1:5173) Overview shows KPIs + trend.
+Verified behavior: API/worker and UI-triggered runs reach `completed` with
+elapsed_ms, throughput, RSS, and pipeline timestamps; Overview shows the
+run KPIs and throughput trend.
