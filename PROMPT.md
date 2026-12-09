@@ -39,6 +39,25 @@ Verified end-to-end: compute and memory runs both reach `completed` with
 pipeline timestamps populated; reset clears everything. Keep the notes
 below — they explain the emulator quirks and debugging workflow.
 
+## Architecture (current)
+
+The API talks to DynamoDB IN-PROCESS (oxl 0.33.4 susp route handlers +
+extra/aws clients) — the old API↔worker file inbox/snapshot transport is
+gone. The worker owns SNS publish, SQS receive, benchmark execution and
+the reconciler (re-publishes publish_pending older than 10 s, executes
+queued older than 10 s — Floci's SNS→SQS fan-out silently drops messages).
+Dispatch latency is bounded by the 10 s reconcile window when the direct
+publish stalls (Floci concurrency quirk).
+
+## Upstream issues (filed)
+
+- #298 (susp handlers), #299 (custom headers), #300 (jq on stream) — all
+  fixed in 0.33.x; verified and commented on each
+- #332 — extra/aws DynamoDB client missing DeleteTable (reset flow uses a
+  raw curl call as a workaround)
+- #333 — extra/aws AttrMap ownership ergonomics (own-returning constructors
+  fight value-param call sites; we build maps by hand in tests)
+
 ## Observation: idle API process exits silently after a few minutes
 
 The bench-api HTTP server process sometimes exits CLEANLY (no crash report,

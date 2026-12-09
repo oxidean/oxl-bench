@@ -108,7 +108,13 @@ fn test_item_row_round_trips_attr_map() {
     vals[6] = dynamodb.av_n("1796740023300")
     vals[7] = dynamodb.av_n("1796740023350")
     vals[8] = dynamodb.av_n("1796740023400")
-    row := item_row("1796740023199", "1796740023199", "completed", "compute", "1000000", "{\"elapsed_ms\":30}", "1796740023300", "1796740023350", "1796740023400")
+    m := dynamodb.AttrMap{pairs: mkslice(dynamodb.AttrPair, 0)}
+    i := 0
+    for i < 9 {
+        m.pairs = push(m.pairs, dynamodb.AttrPair{key: names[i], val: vals[i]})
+        i = i + 1
+    }
+    row := item_row(m)
     testing.expect_streq(row_field(row, 5), "{\"elapsed_ms\":30}", "round trip result")
     testing.expect_streq(row_field(row, 0), "1796740023199", "round trip id")
     testing.expect_streq(row_field(row, 2), "completed", "round trip status")
