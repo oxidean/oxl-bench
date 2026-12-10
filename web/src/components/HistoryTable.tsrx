@@ -18,12 +18,12 @@ export function HistoryTable(props: { runs: BenchmarkRun[]; loading: boolean; re
         <Button variant="outline" size="sm" disabled={props.resetting || props.runs.length === 0} onClick={props.onReset} aria-label="Reset benchmark history" class="border-destructive/40 text-destructive hover:bg-destructive/10"><Trash2 size={14} aria-hidden="true" /> Reset</Button>
       </div>
     </div>
-    <div class="overflow-x-auto rounded-b-xl px-2 pb-3">
-      <table class="w-full min-w-[1120px] border-collapse text-left text-sm">
+    <div data-history-scroll class="relative isolate overflow-x-auto rounded-b-xl pb-3">
+      <table class="relative z-0 w-full min-w-[1120px] border-separate border-spacing-0 text-left text-sm">
         <caption class="sr-only">Benchmark runs and all available process metrics</caption>
         <thead class="bg-muted/70">
-          <tr>
-            <th scope="col" class="sticky left-0 z-[1] bg-muted/90 px-3 py-3 text-xs font-bold text-foreground">Run</th>
+           <tr>
+            <th scope="col" class="sticky left-0 z-30 border-r border-border bg-muted px-3 py-3 text-xs font-bold text-foreground">Run</th>
             <th scope="col" class="px-3 py-3 text-xs font-bold text-foreground">Profile</th>
             <th scope="col" class="px-3 py-3 text-xs font-bold text-foreground">Status</th>
             <th scope="col" class="px-3 py-3 text-right text-xs font-bold text-foreground">Iterations</th>
@@ -40,8 +40,8 @@ export function HistoryTable(props: { runs: BenchmarkRun[]; loading: boolean; re
             <tr><td colspan={columns} class="px-3 py-10 text-center text-muted-foreground"><span class="block text-sm font-semibold text-foreground">Connecting to the Oxl service…</span>Loading persisted run history.</td></tr>
           } @else {
             @for (const run of props.runs; key run.id) {
-              <tr class={['border-b border-border/70 transition-colors even:bg-muted/15 hover:bg-accent/40 focus-within:bg-accent/50', props.selectedId === run.id ? 'bg-accent/40' : '']} aria-selected={props.selectedId === run.id}>
-                <td class={['sticky left-0 z-0 px-3 py-3 align-middle', props.selectedId === run.id ? 'bg-accent/40' : 'bg-card']}><button type="button" class="min-h-10 rounded text-left font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring" aria-label={`Inspect run ${run.id}`} aria-current={props.selectedId === run.id ? 'true' : undefined} onClick={() => props.onSelect(run.id)}><span class="font-mono text-sm text-foreground">#{run.id as string}</span><span class="block text-xs text-muted-foreground">{formatTime(run.created_at)}</span></button></td>
+              <tr class={['border-b border-border/70 transition-colors hover:bg-accent/40 focus-within:bg-accent/50', props.selectedId === run.id ? 'bg-accent/40' : '']} aria-selected={props.selectedId === run.id}>
+                <td class={['sticky left-0 z-20 border-r border-border px-3 py-3 align-middle', props.selectedId === run.id ? 'bg-accent' : 'bg-card']}><button type="button" class="min-h-10 rounded text-left font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring" aria-label={`Inspect run ${run.id}`} aria-current={props.selectedId === run.id ? 'true' : undefined} onClick={() => props.onSelect(run.id)}><span class="font-mono text-sm text-foreground">#{run.id as string}</span><span class="block text-xs text-muted-foreground">{formatTime(run.created_at)}</span></button></td>
                 <td class="px-3 py-3 align-middle text-sm font-medium text-foreground">{run.profile === 'memory' ? 'Memory' : 'Compute'}</td>
                 <td class="px-3 py-3 align-middle"><StatusBadge status={run.status} /></td>
                 <td class="px-3 py-3 text-right align-middle font-mono text-sm font-medium tabular-nums text-foreground">{formatRate(run.iterations)}</td>

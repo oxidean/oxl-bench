@@ -42,20 +42,21 @@ test('overview desktop snapshot preserves KPI, queue, latest run and runner', as
     const beforeX = await marker.getAttribute('cx');
     const beforeY = await marker.getAttribute('cy');
     await point.hover();
-    await app.page.waitForFunction(() => getComputedStyle(document.querySelector('[data-chart-tooltip="e2e-1001"]')!).opacity === '1');
+    await app.page.waitForFunction(() => document.querySelector('[data-chart-tooltip="e2e-1001"]') instanceof HTMLElement);
     expect(await tooltip.textContent()).toContain('25,000,000 it/s');
     expect(await tooltip.textContent()).toContain('Wall 40 ms');
     expect(await tooltip.textContent()).toContain('CPU 30 ms');
-    const card = await tooltip.locator('rect').evaluate((element) => ({ x: Number(element.getAttribute('x')), width: Number(element.getAttribute('width')) }));
-    const textBounds = await tooltip.locator('text').evaluateAll((nodes) => nodes.map((node) => {
-      const bounds = (node as SVGGraphicsElement).getBBox();
-      return { x: bounds.x, right: bounds.x + bounds.width };
-    }));
-    expect(textBounds.every((bounds) => bounds.x >= card.x - 1 && bounds.right <= card.x + card.width + 1)).toBe(true);
+    expect(await tooltip.getAttribute('role')).toBe('tooltip');
+    const tooltipBox = await tooltip.boundingBox();
+    const padding = await tooltip.evaluate((element) => parseFloat(getComputedStyle(element).paddingLeft));
+    const tooltipTextBounds = await tooltip.locator('p').evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect()));
+    expect(tooltipBox!.width).toBeLessThanOrEqual(280);
+    expect(padding).toBeGreaterThanOrEqual(8);
+    expect(tooltipTextBounds.every((rect) => rect.width > 0 && rect.height > 0 && rect.left >= tooltipBox!.x + padding - 1 && rect.right <= tooltipBox!.x + tooltipBox!.width - padding + 1)).toBe(true);
     expect(await marker.getAttribute('cx')).toBe(beforeX);
     expect(await marker.getAttribute('cy')).toBe(beforeY);
     await point.focus();
-    await app.page.waitForFunction(() => getComputedStyle(document.querySelector('[data-chart-tooltip="e2e-1001"]')!).opacity === '1');
+    await visible(tooltip);
   } finally {
     await app.close();
   }
@@ -69,6 +70,24 @@ test('history and insights screenshots cover metrics and bottleneck views', asyn
     await visible(app.page.getByRole('columnheader', { name: 'Peak RSS' }));
     await visible(app.page.getByRole('heading', { name: 'Run history' }));
     const firstRun = app.page.getByRole('button', { name: 'Inspect run e2e-1001' });
+    const historyScroll = app.page.locator('[data-history-scroll]');
+    await historyScroll.evaluate((element) => { element.scrollLeft = 220; });
+    const overlapHit = await app.page.evaluate(() => {
+      const scroll = document.querySelector('[data-history-scroll]')!;
+      const pinned = scroll.querySelector('thead th[scope="col"]')!;
+      const pinnedCell = scroll.querySelector('tbody td.sticky')!;
+      const profile = scroll.querySelector('thead th:nth-child(2)')!;
+      const pinnedBox = pinned.getBoundingClientRect();
+      const cellBox = pinnedCell.getBoundingClientRect();
+      const profileBox = profile.getBoundingClientRect();
+      const headerHit = document.elementFromPoint(pinnedBox.left + 12, pinnedBox.top + pinnedBox.height / 2);
+      const cellHit = document.elementFromPoint(cellBox.left + 12, cellBox.top + cellBox.height / 2);
+      return { headerHit: headerHit === pinned, cellHit: cellHit === pinnedCell || cellHit?.closest('td.sticky') === pinnedCell, pinnedLeft: pinnedBox.left, profileLeft: profileBox.left };
+    });
+    expect(overlapHit.pinnedLeft).toBeLessThanOrEqual(overlapHit.profileLeft);
+    expect(overlapHit.headerHit).toBe(true);
+    expect(overlapHit.cellHit).toBe(true);
+    await historyScroll.evaluate((element) => { element.scrollLeft = 0; });
     const row = app.page.locator('tr').filter({ has: firstRun });
     await app.page.evaluate(() => window.scrollTo(0, 400));
     const headerBox = await app.page.locator('header').boundingBox();
@@ -83,23 +102,26 @@ test('history and insights screenshots cover metrics and bottleneck views', asyn
     const beforeX = await marker.getAttribute('cx');
     const beforeY = await marker.getAttribute('cy');
     await scalePoint.hover();
-    await app.page.waitForFunction(() => document.querySelector('[data-chart-tooltip="e2e-1001"]') instanceof SVGElement && getComputedStyle(document.querySelector('[data-chart-tooltip="e2e-1001"]')!).opacity === '1');
+    await app.page.waitForFunction(() => document.querySelector('[data-chart-tooltip="e2e-1001"]') instanceof HTMLElement);
+    expect(await marker.getAttribute('cx')).toBe(beforeX);
+    expect(await marker.getAttribute('cy')).toBe(beforeY);
     const tooltip = app.page.locator('[data-chart-tooltip="e2e-1001"]');
+    await visible(tooltip);
+    expect(await tooltip.getAttribute('role')).toBe('tooltip');
     expect(await tooltip.textContent()).toContain('1,000,000 iterations');
     expect(await tooltip.textContent()).toContain('40 ms wall');
-    const card = await tooltip.locator('rect').evaluate((element) => ({ x: Number(element.getAttribute('x')), width: Number(element.getAttribute('width')) }));
-    const textBounds = await tooltip.locator('text').evaluateAll((nodes) => nodes.map((node) => {
-      const bounds = (node as SVGGraphicsElement).getBBox();
-      return { x: bounds.x, right: bounds.x + bounds.width };
-    }));
-    expect(textBounds.every((bounds) => bounds.x >= card.x - 1 && bounds.right <= card.x + card.width + 1)).toBe(true);
-    const pointX = Number(await marker.getAttribute('cx'));
-    const pointY = Number(await marker.getAttribute('cy'));
-    const rectGeometry = await tooltip.locator('rect').evaluate((element) => ({ x: Number(element.getAttribute('x')), y: Number(element.getAttribute('y')), width: Number(element.getAttribute('width')), height: Number(element.getAttribute('height')) }));
-    expect(pointX + 5 <= rectGeometry.x || pointX - 5 >= rectGeometry.x + rectGeometry.width || pointY + 5 <= rectGeometry.y || pointY - 5 >= rectGeometry.y + rectGeometry.height).toBe(true);
-    expect(await app.page.locator('svg[aria-label^="Run scaling chart"] [data-chart-tooltip]').count()).toBe(1);
+    const tooltipBox = await tooltip.boundingBox();
+    const markerBox = await marker.boundingBox();
+    const chartBox = await app.page.locator('[data-chart-viewport]').last().boundingBox();
+    const padding = await tooltip.evaluate((element) => ({ top: parseFloat(getComputedStyle(element).paddingTop), right: parseFloat(getComputedStyle(element).paddingRight), bottom: parseFloat(getComputedStyle(element).paddingBottom), left: parseFloat(getComputedStyle(element).paddingLeft) }));
+    const tooltipText = await tooltip.locator('p').evaluateAll((nodes) => nodes.map((node) => ({ text: node.textContent, rect: node.getBoundingClientRect() })));
+    expect(tooltipBox!.width).toBeLessThanOrEqual(280);
+    expect(padding).toEqual({ top: 10, right: 12, bottom: 10, left: 12 });
+    expect(tooltipText.every(({ rect, text }) => rect.width > 0 && rect.height > 0 && text!.length > 0 && rect.left >= tooltipBox!.x + padding.left - 1 && rect.right <= tooltipBox!.x + tooltipBox!.width - padding.right + 1)).toBe(true);
+    expect(tooltipBox!.x >= chartBox!.x && tooltipBox!.x + tooltipBox!.width <= chartBox!.x + chartBox!.width).toBe(true);
+    expect(tooltipBox!.x + tooltipBox!.width <= markerBox!.x || markerBox!.x + markerBox!.width <= tooltipBox!.x || tooltipBox!.y + tooltipBox!.height <= markerBox!.y || markerBox!.y + markerBox!.height <= tooltipBox!.y).toBe(true);
+    expect(await app.page.locator('[data-chart-tooltip]').count()).toBe(1);
     await scalePoint.focus();
-    await app.page.waitForFunction(() => getComputedStyle(document.querySelector('[data-chart-tooltip="e2e-1001"]')!).opacity === '1');
     await screenshotSnapshot(app.page, 'oxidean-dashboard-insights.png');
   } finally {
     await app.close();
@@ -162,27 +184,29 @@ test('mobile overview and insights tooltips stay within viewport', async () => {
     await screenshotSnapshot(app.page, 'oxidean-dashboard-mobile.png');
     const throughputPoint = app.page.locator('svg[aria-label^="Compute throughput"] circle[fill="transparent"]').first();
     await throughputPoint.hover();
-    await app.page.waitForFunction(() => getComputedStyle(document.querySelector('[data-chart-tooltip="e2e-1001"]')!).opacity === '1');
+    await app.page.waitForFunction(() => document.querySelector('[data-chart-tooltip="e2e-1001"]') instanceof HTMLElement);
     const throughputTooltip = app.page.locator('[data-chart-tooltip="e2e-1001"]');
-    const throughputCard = await throughputTooltip.locator('rect').evaluate((element) => ({ x: Number(element.getAttribute('x')), width: Number(element.getAttribute('width')) }));
-    const throughputText = await throughputTooltip.locator('text').evaluateAll((nodes) => nodes.map((node) => {
-      const bounds = (node as SVGGraphicsElement).getBBox();
-      return { x: bounds.x, right: bounds.x + bounds.width };
-    }));
-    expect(throughputText.every((bounds) => bounds.x >= throughputCard.x - 1 && bounds.right <= throughputCard.x + throughputCard.width + 1)).toBe(true);
+    await visible(throughputTooltip);
+    const throughputBox = await throughputTooltip.boundingBox();
+    const throughputMarker = await app.page.locator('circle[data-chart-marker="e2e-1001"]').boundingBox();
+    const throughputViewport = await app.page.locator('[data-chart-viewport]').first().boundingBox();
+    const throughputPadding = await throughputTooltip.evaluate((element) => parseFloat(getComputedStyle(element).paddingLeft));
+    expect(throughputBox!.width).toBeLessThanOrEqual(280);
+    expect(throughputPadding).toBeGreaterThanOrEqual(8);
+    expect(throughputBox!.x >= throughputViewport!.x && throughputBox!.x + throughputBox!.width <= throughputViewport!.x + throughputViewport!.width).toBe(true);
+    expect(await app.page.locator('[data-chart-tooltip]').count()).toBe(1);
     await app.page.getByRole('tab', { name: 'Insights' }).click();
     const scalePoint = app.page.locator('svg[aria-label^="Run scaling chart"] circle[fill="transparent"]').first();
     await scalePoint.hover();
-    await app.page.waitForFunction(() => document.querySelector('[data-chart-tooltip="e2e-1001"]') instanceof SVGElement && getComputedStyle(document.querySelector('[data-chart-tooltip="e2e-1001"]')!).opacity === '1');
+    await app.page.waitForFunction(() => document.querySelector('[data-chart-tooltip="e2e-1001"]') instanceof HTMLElement);
     expect(await app.page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
     const tooltip = app.page.locator('[data-chart-tooltip="e2e-1001"]');
-    const textBounds = await tooltip.locator('text').evaluateAll((nodes) => nodes.map((node) => {
-      const bounds = (node as SVGGraphicsElement).getBBox();
-      return { x: bounds.x, right: bounds.x + bounds.width };
-    }));
-    const rect = await tooltip.locator('rect').evaluate((element) => ({ x: Number(element.getAttribute('x')), width: Number(element.getAttribute('width')) }));
-    expect(textBounds.every((bounds) => bounds.x >= rect.x - 1 && bounds.right <= rect.x + rect.width + 1)).toBe(true);
-    expect(await app.page.locator('svg[aria-label^="Run scaling chart"] [data-chart-tooltip]').count()).toBe(1);
+    await visible(tooltip);
+    const tooltipBox = await tooltip.boundingBox();
+    const scaleViewport = await app.page.locator('[data-chart-viewport]').last().boundingBox();
+    expect(tooltipBox!.width).toBeLessThanOrEqual(280);
+    expect(tooltipBox!.x >= scaleViewport!.x && tooltipBox!.x + tooltipBox!.width <= scaleViewport!.x + scaleViewport!.width).toBe(true);
+    expect(await app.page.locator('[data-chart-tooltip]').count()).toBe(1);
   } finally {
     await app.close();
   }
