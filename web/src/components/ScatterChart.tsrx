@@ -61,7 +61,7 @@ export function ScatterChart(props: { points: ScatterPoint[] }) @{
       <div><div class="text-sm font-medium text-foreground/80">Median wall time</div><div class="mt-1 font-mono text-base font-semibold tabular-nums text-foreground">{formatDuration(wallMedian)}</div></div>
       <div><div class="text-sm font-medium text-foreground/80">Fastest → slowest</div><div class="mt-1 font-mono text-base font-semibold tabular-nums text-foreground">{`${formatDuration(minMs)} → ${formatDuration(maxMs)}`}</div></div>
     </div>
-    <div data-chart-viewport class="relative z-0 mb-[108px] overflow-x-auto rounded-lg border border-border bg-background/50 p-2 sm:p-3">
+    <div data-chart-viewport class="relative z-0 overflow-x-auto rounded-lg border border-border bg-background/50 p-2 sm:p-3">
       <div class="relative min-w-[520px]">
         <svg viewBox={`0 0 ${W} ${H}`} class="block h-auto w-full" role="group" aria-label="Run scaling chart. Horizontal axis is iterations on a logarithmic scale; vertical axis is measured wall time. Focus or hover a point for run details.">
           @for (const tick of yTicks; key tick) {
@@ -89,7 +89,7 @@ export function ScatterChart(props: { points: ScatterPoint[] }) @{
           <text x="15" y={plotTop + plotHeight / 2} transform={`rotate(-90 15 ${plotTop + plotHeight / 2})`} text-anchor="middle" class="fill-muted-foreground" font-size="11">Measured wall time</text>
         </svg>
         @if (activePoint) {
-          <div id={`chart-tooltip-${activePoint.id}`} role="tooltip" data-chart-tooltip={activePoint.id} class={['pointer-events-none absolute z-20 w-[280px] max-w-[calc(100vw-3rem)] rounded-lg border border-border bg-card px-3 py-2.5 text-xs leading-4 text-foreground shadow-xl', x(activePoint.iterations) < (LEFT + plotRight) / 2 ? 'right-2 max-sm:left-2 max-sm:right-auto' : 'left-2', (activePoint.elapsedMs / maxScaleMs) < 0.5 ? 'top-2' : 'bottom-2']}>
+          <div id={`chart-tooltip-${activePoint.id}`} role="tooltip" data-chart-tooltip={activePoint.id} class="pointer-events-none absolute z-20 w-[280px] max-w-[calc(100vw-3rem)] rounded-lg border border-border bg-card px-3 py-2.5 text-xs leading-4 text-foreground shadow-xl" style={`left: ${x(activePoint.iterations) / W * 100}%; top: ${y(activePoint.elapsedMs) / H * 100}%; transform: translate(${x(activePoint.iterations) > W / 2 ? '-100%' : '0'}, ${y(activePoint.elapsedMs) > H - 120 ? 'calc(-100% - 12px)' : '12px'})`}>
             <p class="break-words font-semibold">{`Run #${activePoint.id} · ${activePoint.profile}`}</p>
             <p class="mt-1 break-words text-muted-foreground">{`${formatTime(activePoint.createdAt)} · ${formatRate(activePoint.iterations)} iterations · ${activePoint.itps === null ? 'throughput n/a' : `${formatRate(activePoint.itps)} it/s`}`}</p>
             <p class="mt-1 break-words text-chart-2">{`${formatDuration(activePoint.elapsedMs)} wall · ${activePoint.cpuMs === null ? 'CPU n/a' : `${formatDuration(activePoint.cpuMs)} CPU`}`}</p>

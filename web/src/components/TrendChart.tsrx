@@ -52,7 +52,7 @@ export function TrendChart(props: { points: TrendPoint[] }) @{
       <div><span class="text-foreground/80">First → latest</span><strong class={['ml-2 font-mono text-sm font-semibold tabular-nums', change !== null && change < 0 ? 'text-warning' : 'text-success']}>{change === null ? '—' : `${change > 0 ? '+' : ''}${change.toFixed(1)}%`}</strong></div>
       <div><span class="text-muted-foreground">Samples</span><strong class="ml-2 font-mono text-sm tabular-nums text-foreground">{n}</strong></div>
     </div>
-    <div data-chart-viewport class="relative z-0 mb-[108px] overflow-x-auto rounded-lg border border-border bg-background/50 p-2 sm:p-3">
+    <div data-chart-viewport class="relative z-0 overflow-x-auto rounded-lg border border-border bg-background/50 p-2 sm:p-3">
       <div class="relative min-w-[520px]">
       <svg viewBox={`0 0 ${W} ${H}`} class="block h-auto w-full" role="group" aria-label="Compute throughput history. Focus or hover a data point for run details.">
         @for (const tick of ticks; key tick) {
@@ -75,7 +75,7 @@ export function TrendChart(props: { points: TrendPoint[] }) @{
         <text x="16" y={TOP + plotHeight / 2} transform={`rotate(-90 16 ${TOP + plotHeight / 2})`} text-anchor="middle" class="fill-muted-foreground" font-size="11">Iterations per second</text>
       </svg>
       @if (activePoint) {
-        <div id={`chart-tooltip-${activePoint.id}`} role="tooltip" data-chart-tooltip={activePoint.id} class={['pointer-events-none absolute z-20 w-[280px] max-w-[calc(100vw-3rem)] rounded-lg border border-border bg-card px-3 py-2.5 text-xs leading-4 text-foreground shadow-xl', x(activeIndex) < (LEFT + W - RIGHT) / 2 ? 'right-2 max-sm:left-2 max-sm:right-auto' : 'left-2', y(activePoint.itps) > (TOP + H - BOTTOM) / 2 ? 'top-2' : 'bottom-2']}>
+        <div id={`chart-tooltip-${activePoint.id}`} role="tooltip" data-chart-tooltip={activePoint.id} class="pointer-events-none absolute z-20 w-[280px] max-w-[calc(100vw-3rem)] rounded-lg border border-border bg-card px-3 py-2.5 text-xs leading-4 text-foreground shadow-xl" style={`left: ${x(activeIndex) / W * 100}%; top: ${y(activePoint.itps) / H * 100}%; transform: translate(${x(activeIndex) > W / 2 ? '-100%' : '0'}, ${y(activePoint.itps) > H - 120 ? 'calc(-100% - 12px)' : '12px'})`}>
           <p class="break-words font-semibold">{`Run #${activePoint.id}`}</p>
           <p class="mt-1 break-words text-chart-2">{`${formatRate(activePoint.itps)} it/s · ${formatRate(activePoint.iterations)} iterations`}</p>
           <p class="mt-1 break-words text-muted-foreground">{`Wall ${activePoint.elapsedMs === null ? 'n/a' : formatDuration(activePoint.elapsedMs)} · CPU ${activePoint.cpuMs === null ? 'n/a' : formatDuration(activePoint.cpuMs)}`}</p>
