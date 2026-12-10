@@ -1,0 +1,12 @@
+FROM golang:1.26.1-bookworm AS build
+WORKDIR /src
+COPY go.mod ./
+COPY *.go ./
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o /bench-go .
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends time curl ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --from=build /bench-go /bench-go
+USER 65532:65532
+EXPOSE 8080
+ENTRYPOINT ["/bench-go"]

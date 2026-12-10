@@ -6,3 +6,12 @@ bin/
 data/
 .local/
 .DS_Store
+backend/rust/target/
+.local/comparisons/
+.local/floci-oxl-data/
+.local/floci-rust-data/
+.local/floci-go-data/
+.local/comparisons/
+.local/floci-oxl-data/
+.local/floci-rust-data/
+.local/floci-go-data/

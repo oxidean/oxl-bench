@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'octane';
-import { Activity, ChartLine, Gauge, ListChecks, RotateCw } from '@octanejs/lucide';
+import { Activity, ChartLine, Gauge, ListChecks, RotateCw, Scale } from '@octanejs/lucide';
 import { createRun, listRuns, resetRuns, type BenchmarkProfile, type BenchmarkRun } from './api';
+import { ComparisonPanel } from './components/ComparisonPanel.tsrx';
 import { KpiCards } from './components/KpiCards.tsrx';
 import { HistoryTable } from './components/HistoryTable.tsrx';
 import { RunDetail } from './components/RunDetail.tsrx';
@@ -14,8 +15,9 @@ import { profileBreakdown, scatterPoints, summarize, throughputTrend } from './l
 const TABS = [
   { id: 'overview', label: 'Overview', icon: Gauge },
   { id: 'runs', label: 'Run history', icon: ListChecks },
+  { id: 'comparison', label: 'Comparison', icon: Scale },
   { id: 'insights', label: 'Insights', icon: ChartLine },
-] as const;
+];
 
 type TabId = (typeof TABS)[number]['id'];
 
@@ -238,6 +240,8 @@ export function App() @{
                     </section>
                   }
                 </div>
+              } @else if (tab === 'comparison') {
+                <ComparisonPanel />
               } @else {
                 <div class="space-y-4">
                   <Panel title="Scale behaviour" subtitle="Compare completed runs: iteration count (log scale) against measured wall time. Hover or focus a point for process metrics.">
@@ -275,7 +279,7 @@ export function App() @{
 
           <aside aria-label="Benchmark controls" class="min-w-0 xl:sticky xl:top-20 xl:self-start">
             <RunnerPanel onStart={(profile, iterations) => void triggerRun(profile, iterations)} submitting={submitting} activeCount={summary.active} />
-            <p class="mt-3 px-1 text-xs leading-relaxed text-muted-foreground">Each run starts a fresh Oxl process. API, queue, and build time are shown separately from process measurements.</p>
+            <p class="mt-3 px-1 text-xs leading-relaxed text-muted-foreground">{tab === 'comparison' ? 'Single-backend diagnostic run. API, queue, and build time stay separate from process measurements.' : 'Each run starts a fresh Oxl process. API, queue, and build time are shown separately from process measurements.'}</p>
           </aside>
         </div>
       </main>

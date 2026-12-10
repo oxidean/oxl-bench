@@ -6,6 +6,40 @@ run as an isolated `/usr/bin/time -lp bin/bench-target` process, persisting
 runs and metrics in DynamoDB (Floci). The Octane (not React) + Vite SPA
 displays triggers, live metric cards, and run history.
 
+## Backend comparison (Oxl vs Rust vs Go)
+
+The same benchmark suite also ships as native Rust (`backend/rust/`, Axum +
+serde) and Go (`backend/go/`, stdlib `net/http`) services. Each language runs
+in its own 1 vCPU / 1 GiB / 128-PID container with its own isolated Floci
+instance, executes matched workloads (`integer-chain`, `allocation-scan`,
+`json-roundtrip`, `http-concurrency`, `queue-storage-e2e`) as child processes
+measured with `/usr/bin/time`, and persists durable records in its own
+DynamoDB table via SNS → SQS with at-least-once reconciliation.
+
+The comparison orchestrator (`benchmark/`, Go) dispatches each case 10 times
+per language in rotating order (Oxl→Rust→Go / Rust→Go→Oxl / Go→Oxl→Rust),
+samples cgroup v2 `cpu.stat` + `memory.peak` deltas per window, validates
+cross-language checksum parity, and writes JSONL + summary files under
+`.local/comparisons/`. It exposes the browser-facing control API on port 8090.
+
+```sh
+./scripts/compare.sh up      # start the comparison stack (7 containers)
+./scripts/compare.sh run --repetitions 10 --seed 42              # full suite: 150 attempts
+./scripts/compare.sh run --case integer-chain --repetitions 1    # bounded smoke: 3 attempts
+./scripts/compare.sh status && ./scripts/compare.sh down
+```
+
+Container counters require cgroup v2 inside the container runtime. On macOS
+(Podman machine) the runner samples the VM's `machine.slice` counters shared
+by all comparison containers; per-container attribution and the full
+150-attempt acceptance run need a native Linux host.
+
+The SPA's Comparison tab drives the orchestrator: one action starts the full
+suite, progress polls every 2 s, and the case tables show per-language
+container and child metrics, median/min–max spread, checksum agreement, and
+missing/failed sample counts. Legacy single-backend runs remain on the other
+tabs.
+
 The API and worker use the vendored `extra/aws` clients for DynamoDB access
 against Floci, except the reset's `DeleteTable` call: that operation is not
 yet in the SDK, so reset uses a bounded raw curl request and validates its
@@ -13,6 +47,7 @@ response. The API handles run creation, history, detail reads and reset
 in-process; the worker owns SNS publishing, SQS consumption, benchmark
 execution, and reconciliation for Floci's occasionally dropped SNS→SQS
 fan-out. Suspended API handlers keep slow AWS calls from blocking the server.
+
 ## Layout
 
 - `backend/main.oxl` — API (port 8080) and worker (`./bin/bench-api worker`).
@@ -28,8 +63,11 @@ fan-out. Suspended API handlers keep slow AWS calls from blocking the server.
 - `compose.yaml` — Floci (AWS emulator) on `127.0.0.1:4566`, persistent
   state in `.local/floci-data/` (gitignored).
 - `scripts/dev.sh` — build + run everything locally.
-- `scripts/aws-setup.sh` — idempotent queue/topic/subscription bootstrap.
-
+- `scripts/compare.sh` — comparison stack lifecycle (`up|run|status|cancel|down`).
+- `backend/target.oxl` — benchmark payload (`compute`, `memory`) whose
+  mixed integer chain keeps even small runs measurable, plus the parity
+  cases (`integer-chain`, `allocation-scan`, `json-roundtrip`) shared with
+  the Rust and Go services.
 ## Run
 
 ```sh

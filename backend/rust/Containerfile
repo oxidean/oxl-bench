@@ -1,0 +1,12 @@
+FROM rust:1.91.0-bookworm AS build
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+RUN cargo build --release --locked
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends time curl ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --from=build /src/target/release/bench-rust /bench-rust
+USER 65532:65532
+EXPOSE 8080
+ENTRYPOINT ["/bench-rust"]

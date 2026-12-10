@@ -31,6 +31,365 @@ let topic_name = "oxl-benchmark-runs"
 let next_run: shared = mkshared(0)
 let max_iterations = 20000000
 
+// ---------- comparison (versioned API) ----------
+
+fn comp_table() -> str {
+    v := os.getenv("COMPARISON_TABLE")
+    if len(v) > 0 { return v }
+    return "comparison-runs-oxl"
+}
+
+fn comp_queue() -> str {
+    v := os.getenv("COMPARISON_QUEUE")
+    if len(v) > 0 { return v }
+    return "comparison-runs-oxl"
+}
+
+fn comp_topic() -> str {
+    v := os.getenv("COMPARISON_TOPIC")
+    if len(v) > 0 { return v }
+    return "comparison-runs-oxl"
+}
+
+fn comp_language() -> str { return "oxl" }
+
+fn comp_version() -> str {
+    v := os.getenv("BENCHMARK_VERSION")
+    if len(v) > 0 { return v }
+    return "0.33.6"
+}
+
+fn comp_max_size(case_id: str) -> int {
+    if case_id == "integer-chain" || case_id == "queue-storage-e2e" { return 100000000 }
+    if case_id == "allocation-scan" { return 268435456 }
+    if case_id == "json-roundtrip" { return 1000000 }
+    if case_id == "http-concurrency" { return 1000 }
+    return 0
+}
+
+fn comp_default_size(case_id: str) -> int {
+    if case_id == "allocation-scan" { return 67108864 }
+    if case_id == "json-roundtrip" { return 100000 }
+    return 10000000
+}
+
+fn valid_uuid(id: str) -> bool {
+    if len(id) != 36 { return false }
+    i := 0
+    for i < 36 {
+        c := byteat(id, i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if c != 45 { return false }
+        } else {
+            dash := c == 45
+            hex := (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+            if !dash && !hex { return false }
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// comp_record_json builds the durable record payload for one run
+fn comp_record_json(id: str, case_id: str, seed: int, size: int, state: str, created_at: int) -> str {
+    r := json.jobj()
+    json.jadd(r, "run_id", json.jstr(id))
+    json.jadd(r, "case_id", json.jstr(case_id))
+    json.jadd(r, "seed", json.jint(seed))
+    json.jadd(r, "size", json.jint(size))
+    json.jadd(r, "language", json.jstr(comp_language()))
+    json.jadd(r, "build_version", json.jstr(comp_version()))
+    json.jadd(r, "state", json.jstr(state))
+    json.jadd(r, "created_at", json.jint(created_at))
+    json.jadd(r, "started_at", json.jint(0))
+    json.jadd(r, "finished_at", json.jint(0))
+    json.jadd(r, "checksum", json.jstr(""))
+    json.jadd(r, "exit_code", json.jint(0))
+    json.jadd(r, "error", json.jstr(""))
+    json.jadd(r, "child_elapsed_ns", json.jint(0))
+    json.jadd(r, "child_cpu_usec", json.jint(0))
+    json.jadd(r, "child_peak_rss_bytes", json.jint(0))
+    return json.tojson(r)
+}
+
+// comp_item stores the record as one JSON attribute keyed by id, plus a
+// list-index GSI entry (gsi1pk="comparison", created_at)
+fn comp_item(id: str, record: str, created_at: int) -> own dynamodb.AttrMap {
+    m := new(dynamodb.AttrMap)
+    m.pairs = mkslice(dynamodb.AttrPair, 0)
+    m.pairs = push(m.pairs, dynamodb.AttrPair{key: "id", val: dynamodb.av_s(id)})
+    m.pairs = push(m.pairs, dynamodb.AttrPair{key: "record", val: dynamodb.av_s(record)})
+    m.pairs = push(m.pairs, dynamodb.AttrPair{key: "created_at", val: dynamodb.av_n(itoa(created_at))})
+    m.pairs = push(m.pairs, dynamodb.AttrPair{key: "gsi1pk", val: dynamodb.av_s("comparison")})
+    return m
+}
+
+fn comp_record_from_item(m: dynamodb.AttrMap) -> str {
+    return attr_str(m, "record")
+}
+
+fn comp_get(id: str) -> str {
+    if !valid_uuid(id) { return "" }
+    [cl, e] = dbcl()
+    if e != nil { return "" }
+    key := am1("id", dynamodb.av_s(id))
+    [item, ie] = cl.get_item(comp_table(), key, true)
+    if ie != nil || !item.found { return "" }
+    return comp_record_from_item(item.m)
+}
+
+// comp_put_cond inserts with attribute_not_exists(id); false means the
+// run id already exists (idempotent create / conflict)
+fn comp_put_cond(id: str, record: str, created_at: int) -> bool {
+    [cl, e] = dbcl()
+    if e != nil { return false }
+    ce := cl.put_item_cond(comp_table(), comp_item(id, record, created_at), "attribute_not_exists(id)", mkslice(aws.Pair, 0), nil)
+    return ce == nil
+}
+
+fn comp_save(record: str) -> bool {
+    j := json.jparse(record)
+    if j.kind != 4 { return false }
+    id_node := json.jget(j, "run_id")
+    created_node := json.jget(j, "created_at")
+    if id_node == nil || id_node.kind != 3 || created_node == nil { return false }
+    [cl, e] = dbcl()
+    if e != nil { return false }
+    return cl.put_item(comp_table(), comp_item(id_node.s, record, created_node.i)) == nil
+}
+
+fn comp_list() -> str {
+    [cl, e] = dbcl()
+    if e != nil { return "" }
+    names := mkslice(aws.Pair, 0)
+    names = push(names, aws.Pair{k: "#p", v: "gsi1pk"})
+    vals := am1(":p", dynamodb.av_s("comparison"))
+    empty := pk_empty()
+    [page, qe] = cl.query(comp_table(), "#p = :p", "list-index", names, vals, 500, false, empty)
+    if qe != nil { return "" }
+    arr := json.jarrb()
+    i := 0
+    for i < len(page.items) {
+        r := json.jparse(comp_record_from_item(page.items[i]))
+        if r.kind == 4 { json.jarrb_add(arr, r) }
+        i = i + 1
+    }
+    out := json.jobj()
+    json.jadd(out, "benchmarks", json.jarrb_arr(arr))
+    return json.tojson(out)
+}
+
+fn comp_init_table() -> bool {
+    [cl, e] = dbcl()
+    if e != nil { return false }
+    keys := mkslice(dynamodb.KeyElem, 0)
+    keys = push(keys, dynamodb.KeyElem{name: "id", kind: "HASH"})
+    attrs := mkslice(dynamodb.AttrDef, 0)
+    attrs = push(attrs, dynamodb.AttrDef{name: "id", ty: "S"})
+    attrs = push(attrs, dynamodb.AttrDef{name: "created_at", ty: "N"})
+    attrs = push(attrs, dynamodb.AttrDef{name: "gsi1pk", ty: "S"})
+    lkeys := mkslice(dynamodb.KeyElem, 0)
+    lkeys = push(lkeys, dynamodb.KeyElem{name: "gsi1pk", kind: "HASH"})
+    lkeys = push(lkeys, dynamodb.KeyElem{name: "created_at", kind: "RANGE"})
+    gsis := mkslice(dynamodb.Gsi, 0)
+    gsis = push(gsis, dynamodb.Gsi{name: "list-index", keys: lkeys, projection: "ALL", include_attrs: mkslice(str, 0), read_units: 5, write_units: 5})
+    td := dynamodb.TableDef{name: comp_table(), keys: keys, attrs: attrs, gsis: gsis, read_units: 5, write_units: 5}
+    ce := cl.create_table(td)
+    if ce == nil { return true }
+    ae := new(aws.AwsError)
+    if aws.as_aws_error(ce, ae) && ae.code == "ResourceInUseException" { return true }
+    return false
+}
+
+fn comp_publish(id: str) -> bool {
+    [cl, e] = snscl()
+    if e != nil { return false }
+    [tarn, te] = cl.create_topic(comp_topic())
+    if te != nil { return false }
+    [_mid, pe] = cl.publish(tarn, "{\"run_id\":\"" + id + "\"}", "")
+    return pe == nil
+}
+
+fn comp_ensure_queue() -> bool {
+    [scl, se] = sqscl()
+    if se != nil { return false }
+    [qurl, qe] = scl.create_queue(comp_queue(), queue_attrs())
+    if qe != nil { return false }
+    [ncl, ne] = snscl()
+    if ne != nil { return false }
+    [tarn, te] = ncl.create_topic(comp_topic())
+    if te != nil { return false }
+    qarn := queue_arn(qurl)
+    token := ""
+    found := false
+    more := true
+    for more {
+        [subs, se2] = ncl.list_subscriptions_by_topic(tarn, token)
+        if se2 != nil { return false }
+        i := 0
+        for i < len(subs.subs) {
+            if subs.subs[i].endpoint == qarn { found = true }
+            i = i + 1
+        }
+        token = subs.next_token
+        more = len(token) > 0
+    }
+    if found { return true }
+    [_sarn, se3] = ncl.subscribe(tarn, "sqs", qarn)
+    return se3 == nil
+}
+
+// comp_update_state patches state + stage timestamps on the record
+fn comp_update_state(id: str, state: str, started_at: int, finished_at: int, checksum: str, exit_code: int, error: str, elapsed_ns: int, cpu_usec: int, rss_bytes: int) -> bool {
+    record := comp_get(id)
+    if len(record) == 0 { return false }
+    j := json.jparse(record)
+    if j.kind != 4 { return false }
+    json.jadd(j, "state", json.jstr(state))
+    if started_at > 0 { json.jadd(j, "started_at", json.jint(started_at)) }
+    if finished_at > 0 { json.jadd(j, "finished_at", json.jint(finished_at)) }
+    if len(checksum) > 0 { json.jadd(j, "checksum", json.jstr(checksum)) }
+    json.jadd(j, "exit_code", json.jint(exit_code))
+    if len(error) > 0 { json.jadd(j, "error", json.jstr(error)) }
+    if elapsed_ns > 0 { json.jadd(j, "child_elapsed_ns", json.jint(elapsed_ns)) }
+    if cpu_usec > 0 { json.jadd(j, "child_cpu_usec", json.jint(cpu_usec)) }
+    if rss_bytes > 0 { json.jadd(j, "child_peak_rss_bytes", json.jint(rss_bytes)) }
+    return comp_save(json.tojson(j))
+}
+
+// comp_process runs one comparison workload; duplicate deliveries are
+// no-ops (state re-check mirrors process_run)
+fn comp_process(id: str) {
+    record := comp_get(id)
+    if len(record) == 0 { return }
+    j := json.jparse(record)
+    if j.kind != 4 { return }
+    state_node := json.jget(j, "state")
+    if state_node == nil || state_node.kind != 3 || (state_node.s != "queued") { return }
+    case_node := json.jget(j, "case_id")
+    seed_node := json.jget(j, "seed")
+    size_node := json.jget(j, "size")
+    if case_node == nil || seed_node == nil || size_node == nil { return }
+    case_id := case_node.s
+    workload := case_id
+    if workload == "queue-storage-e2e" { workload = "integer-chain" }
+    if workload == "http-concurrency" { return }
+    comp_update_state(id, "running", now_ms(), 0, "", 0, "", 0, 0, 0)
+    // GNU time (Debian) has no -l; the BENCH_METRICS line matches the
+    // Rust and Go services' format: %e %U %S %M
+    argv := mkslice(str, 6)
+    argv[0] = "-f"
+    argv[1] = "BENCH_METRICS %e %U %S %M"
+    argv[2] = target_path()
+    argv[3] = workload
+    argv[4] = itoa(seed_node.i)
+    argv[5] = itoa(size_node.i)
+    command := exec.cmd("/usr/bin/time", argv)
+    [out, e] = command.output()
+    if e != nil { comp_update_state(id, "failed", 0, now_ms(), "", 1, "benchmark process could not start", 0, 0, 0); return }
+    // checksum is stdout; metrics come from the BENCH_METRICS stderr line
+    checksum_str := strings.trim(out.stdout as str)
+    metrics := comp_parse_metrics(out.stderr as str)
+    if out.status != 0 {
+        comp_update_state(id, "failed", 0, now_ms(), "", out.status, "benchmark failed", metrics.elapsed_ns, metrics.cpu_usec, metrics.rss_bytes)
+        return
+    }
+    comp_update_state(id, "completed", 0, now_ms(), checksum_str, 0, "", metrics.elapsed_ns, metrics.cpu_usec, metrics.rss_bytes)
+}
+
+struct CompMetrics { elapsed_ns: int, cpu_usec: int, rss_bytes: int }
+
+fn comp_parse_metrics(stderr: str) -> CompMetrics {
+    m := CompMetrics{elapsed_ns: 0, cpu_usec: 0, rss_bytes: 0}
+    pos := 0
+    for pos <= len(stderr) {
+        at := find_from(stderr, "BENCH_METRICS ", pos)
+        if at < 0 { break }
+        start := at + len("BENCH_METRICS ")
+        end := find_from(stderr, "\n", start)
+        if end < 0 { end = len(stderr) }
+        fields := substr(stderr, start, end)
+        // fields: "<elapsed_s> <user_s> <sys_s> <rss_kb>"
+        a := find(fields, " ")
+        if a > 0 {
+            b := find_from(fields, " ", a + 1)
+            if b > 0 {
+                c := find_from(fields, " ", b + 1)
+                if c > 0 {
+                    [elapsed_s, e1] = strconv.parsefloat(substr(fields, 0, a))
+                    [user_s, e2] = strconv.parsefloat(substr(fields, a + 1, b))
+                    [sys_s, e3] = strconv.parsefloat(substr(fields, b + 1, c))
+                    [rss_kb, e4] = strconv.atoi(strings.trim(substr(fields, c + 1, len(fields))))
+                    if e1 == nil && e2 == nil && e3 == nil && e4 == nil {
+                        m.elapsed_ns = ftoi(elapsed_s * 1000000000.0)
+                        m.cpu_usec = ftoi((user_s + sys_s) * 1000000.0)
+                        m.rss_bytes = rss_kb * 1024
+                    }
+                }
+            }
+        }
+        pos = end
+    }
+    return m
+}
+
+
+// comp_reconcile re-dispatches comparison runs stuck queued > 10 s
+// (Floci's SNS→SQS fan-out silently drops messages)
+fn comp_reconcile() {
+    [cl, e] = dbcl()
+    if e != nil { return }
+    cutoff := itoa(now_ms() - 10000)
+    names := mkslice(aws.Pair, 0)
+    names = push(names, aws.Pair{k: "#p", v: "gsi1pk"})
+    vals := am1(":p", dynamodb.av_s("comparison"))
+    vals.pairs = push(vals.pairs, dynamodb.AttrPair{key: ":c", val: dynamodb.av_n(cutoff)})
+    empty := pk_empty()
+    // list-index keys are (gsi1pk, created_at); state is checked
+    // client-side since it is not a key attribute of this index
+    [page, qe] = cl.query(comp_table(), "#p = :p AND created_at < :c", "list-index", names, vals, 25, false, empty)
+    if qe != nil { return }
+    i := 0
+    for i < len(page.items) {
+        item := page.items[i]
+        record := json.jparse(comp_record_from_item(item))
+        if record.kind == 4 {
+            state_node := json.jget(record, "state")
+            id_node := json.jget(record, "run_id")
+            if state_node != nil && state_node.kind == 3 && state_node.s == "queued" && id_node != nil && id_node.kind == 3 { comp_process(id_node.s) }
+        }
+        i = i + 1
+    }
+}
+
+// comp_receive drains one page of the comparison queue
+fn comp_receive() {
+    [scl, se] = sqscl()
+    if se != nil { return }
+    [qurl, qe] = scl.create_queue(comp_queue(), queue_attrs())
+    if qe != nil { return }
+    [msgs, me] = scl.receive_message(qurl, 5, 1)
+    if me != nil { return }
+    i := 0
+    for i < len(msgs.msgs) {
+        msg := msgs.msgs[i]
+        id := run_id_from_message(msg.body)
+        if len(id) > 0 { comp_process(id) }
+        scl.delete_message(qurl, msg.receipt_handle)
+        i = i + 1
+    }
+}
+
+// comp_health_json answers the versioned health probe
+fn comp_health_json() -> str {
+    r := json.jobj()
+    json.jadd(r, "status", json.jstr("ready"))
+    json.jadd(r, "service", json.jstr("fullstack-bench"))
+    json.jadd(r, "language", json.jstr(comp_language()))
+    json.jadd(r, "build_version", json.jstr(comp_version()))
+    return json.tojson(r)
+}
+
 struct App {}
 
 // ---------- AWS clients (extra/aws) ----------
@@ -601,6 +960,67 @@ fn (a App) route(method: str, raw_path: str, body: str) -> http.Resp {
         if len(row) == 0 { return error_response(404, "run not found") }
         return http.Resp{status: 200, body: json.tojson(row_json(row)), ctype: "application/json; charset=utf-8"}
     }
+    // ---------- versioned comparison API ----------
+    if method == "GET" && path == "/api/v1/health" {
+        return http.Resp{status: 200, body: comp_health_json(), ctype: "application/json; charset=utf-8"}
+    }
+    if path == "/api/v1/benchmarks" && method == "POST" {
+        payload := json.jparse(body)
+        if payload.kind != 4 { return error_response(400, "request body must be a JSON object") }
+        id_node := json.jget(payload, "run_id")
+        case_node := json.jget(payload, "case_id")
+        seed_node := json.jget(payload, "seed")
+        size_node := json.jget(payload, "size")
+        if id_node == nil || id_node.kind != 3 { return error_response(400, "run_id must be a string") }
+        if !valid_uuid(id_node.s) { return error_response(400, "run_id must be a UUID") }
+        if case_node == nil || case_node.kind != 3 { return error_response(400, "case_id must be a string") }
+        max_size := comp_max_size(case_node.s)
+        if max_size == 0 { return error_response(400, "unknown benchmark case") }
+        if seed_node == nil || seed_node.kind != 2 || seed_node.i < 0 { return error_response(400, "seed must be a non-negative integer") }
+        if size_node == nil || size_node.kind != 2 || size_node.i <= 0 { return error_response(400, "size must be positive") }
+        if size_node.i > max_size { return error_response(400, "size must not exceed " + itoa(max_size)) }
+        existing := comp_get(id_node.s)
+        if len(existing) > 0 {
+            ej := json.jparse(existing)
+            ec := json.jget(ej, "case_id")
+            es := json.jget(ej, "seed")
+            ez := json.jget(ej, "size")
+            if ec != nil && ec.kind == 3 && es != nil && ez != nil && (ec.s != case_node.s || es.i != seed_node.i || ez.i != size_node.i) {
+                return error_response(409, "run_id already belongs to different input")
+            }
+            return http.Resp{status: 202, body: existing, ctype: "application/json; charset=utf-8"}
+        }
+        created := now_ms()
+        record := comp_record_json(id_node.s, case_node.s, seed_node.i, size_node.i, "queued", created)
+        if !comp_put_cond(id_node.s, record, created) {
+            again := comp_get(id_node.s)
+            if len(again) > 0 { return http.Resp{status: 202, body: again, ctype: "application/json; charset=utf-8"} }
+            return error_response(503, "database unavailable")
+        }
+        if !comp_publish(id_node.s) { return error_response(503, "run persisted but dispatch failed") }
+        return http.Resp{status: 202, body: record, ctype: "application/json; charset=utf-8"}
+    }
+    if path == "/api/v1/benchmarks" && method == "GET" {
+        return http.Resp{status: 200, body: comp_list(), ctype: "application/json; charset=utf-8"}
+    }
+    if method == "GET" && strings.startswith(path, "/api/v1/benchmarks/") {
+        id := substr(path, len("/api/v1/benchmarks/"), len(path))
+        record := comp_get(id)
+        if len(record) == 0 { return error_response(404, "benchmark not found") }
+        return http.Resp{status: 200, body: record, ctype: "application/json; charset=utf-8"}
+    }
+    if path == "/api/v1/benchmarks/internal/http" && method == "POST" {
+        payload := json.jparse(body)
+        if payload.kind != 4 { return error_response(400, "request body must be a JSON object") }
+        seed_node := json.jget(payload, "seed")
+        size_node := json.jget(payload, "size")
+        if seed_node == nil || seed_node.kind != 2 || size_node == nil || size_node.kind != 2 || seed_node.i != 42 || size_node.i != 1000 {
+            return error_response(400, "payload must use seed 42 and size 1000")
+        }
+        r := json.jobj()
+        json.jadd(r, "checksum", json.jstr(itoa(seed_node.i + size_node.i * 31)))
+        return http.Resp{status: 200, body: json.tojson(r), ctype: "application/json; charset=utf-8"}
+    }
     return error_response(404, "not found")
 }
 
@@ -609,7 +1029,10 @@ fn (a App) route(method: str, raw_path: str, body: str) -> http.Resp {
 fn worker_loop() {
     ddb_ok := ddb_init()
     if !ddb_ok { println("worker: ddb_init failed"); exit(1) }
+    comp_ok := comp_init_table()
+    if !comp_ok { println("worker: comparison table init failed"); exit(1) }
     if !ensure_queue() { println("worker: ensure_queue failed"); exit(1) }
+    if !comp_ensure_queue() { println("worker: comparison queue failed"); exit(1) }
     [scl, se] = sqscl()
     if se != nil { println("worker: sqs client failed"); exit(1) }
     [qurl, qe2] = scl.create_queue(queue_name, queue_attrs())
@@ -622,6 +1045,8 @@ fn worker_loop() {
         // drops messages, and process_run re-checks status, so a duplicate
         // delivery is a no-op
         reconcile_stuck()
+        comp_reconcile()
+        comp_receive()
         // receive + process one page of SQS messages
         [msgs, me] = scl.receive_message(qurl, 5, 1)
         if me == nil {
@@ -645,6 +1070,8 @@ fn main() {
     if os.nargs() > 1 && os.args(1) == "worker" { worker_loop(); return }
     ddb_ok := ddb_init()
     if !ddb_ok { println("api: ddb unavailable"); exit(1) }
-    println("api: listening on 127.0.0.1:8080")
+    comp_ok := comp_init_table()
+    if !comp_ok { println("api: comparison table unavailable"); exit(1) }
+    println("api: listening on 0.0.0.0:8080")
     http.serve(8080, App{})
 }

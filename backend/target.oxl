@@ -1,14 +1,259 @@
 package main
 
+// benchmark payload. Two surfaces share this binary:
+//   legacy modes:  bench-target compute|memory <iterations>   (SPA runner)
+//   parity cases:  bench-target <case> <seed> <size>          (comparison)
+// Parity cases must return the same decimal u64 checksum as the Rust and
+// Go services for identical (case, seed, size). Oxl ints are signed
+// 64-bit with no documented wrapping, so u64 arithmetic is emulated with
+// 16-bit limbs — never relying on machine overflow.
+
 import "std/os"
 
 import "std/strconv"
 
+// ---------- u64 as four 16-bit limbs (little-endian) ----------
+
+fn limbs_of(n: int, out: []int) {
+    // n is a non-negative int < 2^63; constant seeds fit
+    out[0] = n % 65536
+    out[1] = (n / 65536) % 65536
+    out[2] = (n / 4294967296) % 65536
+    out[3] = (n / 281474976710656) % 65536
+}
+
+fn limbs_trim(a: []int) {
+    // no-op; limbs always kept in [0, 65536)
+}
+
+// limbs_add_small adds small (0..65535*3 + carry) with carry propagation
+fn limbs_add_small(a: []int, value: int, at: int) {
+    carry := value
+    i := at
+    for i < 4 && carry > 0 {
+        carry = carry + a[i]
+        a[i] = carry % 65536
+        carry = carry / 65536
+        i = i + 1
+    }
+}
+
+// limbs_mul_small multiplies in place by factor < 2^32; each partial
+// product stays below the signed 64-bit bound for the factors used here
+fn limbs_mul_small(a: []int, factor: int) {
+    carry := 0
+    i := 0
+    for i < 4 {
+        product := a[i] * factor + carry
+        a[i] = product % 65536
+        carry = product / 65536
+        i = i + 1
+    }
+    // carry beyond limb 3 is dropped: mod 2^64
+}
+
+fn limbs_add(a: []int, b: []int) {
+    carry := 0
+    i := 0
+    for i < 4 {
+        carry = carry + a[i] + b[i]
+        a[i] = carry % 65536
+        carry = carry / 65536
+        i = i + 1
+    }
+}
+
+fn limbs_shl32(a: []int) {
+    a[3] = a[2]
+    a[2] = a[1]
+    a[1] = a[0]
+    a[0] = 0
+}
+
+// limbs_mul_u64: out = a * b mod 2^64; both are 4-limb u64 values.
+// Schoolbook: products stay < 2^32 per term; per-position sums stay
+// < 4*2^32 + carry < 2^35 — always inside signed 64-bit range.
+fn limbs_mul_u64(a: []int, b: []int, out: []int) {
+    out[0] = 0
+    out[1] = 0
+    out[2] = 0
+    out[3] = 0
+    acc := mkslice(int, 8)
+    i := 0
+    for i < 8 { acc[i] = 0; i = i + 1 }
+    i = 0
+    for i < 4 {
+        j := 0
+        for j < 4 {
+            acc[i + j] = acc[i + j] + a[i] * b[j]
+            j = j + 1
+        }
+        i = i + 1
+    }
+    carry := 0
+    i = 0
+    for i < 4 {
+        carry = carry + acc[i]
+        out[i] = carry % 65536
+        carry = carry / 65536
+        i = i + 1
+    }
+}
+
+fn limbs_to_decimal(a: []int) -> str {
+    // repeated division by 1e9 on the limb big-int; remainder per pass
+    // stays < 1e9 * 2^16 < 2^63
+    digits := ""
+    for true {
+        // divide a by 1000000009-free 1e9 long division
+        rem := 0
+        i := 3
+        for i >= 0 {
+            cur := rem * 65536 + a[i]
+            a[i] = cur / 1000000000
+            rem = cur % 1000000000
+            i = i - 1
+        }
+        chunk := itoa(rem)
+        done := a[0] == 0 && a[1] == 0 && a[2] == 0 && a[3] == 0
+        padded := itoa(rem)
+        n := len(padded)
+        for n < 9 { padded = "0" + padded; n = n + 1 }
+        if len(digits) == 0 {
+            if done { digits = chunk } else { digits = padded }
+        } else {
+            if done { digits = chunk + digits } else { digits = padded + digits }
+        }
+        if done { break }
+    }
+    if len(digits) == 0 { return "0" }
+    return digits
+}
+
+// ---------- parity cases ----------
+
+// integer_chain: state = state*6364136223846793005 + 1442695040888963407 (mod 2^64)
+fn integer_chain(seed: int, size: int) -> str {
+    state := mkslice(int, 4)
+    inc := mkslice(int, 4)
+    mul := mkslice(int, 4)
+    product := mkslice(int, 4)
+    limbs_of(seed, state)
+    limbs_of(1442695040888963407, inc)
+    limbs_of(6364136223846793005, mul)
+    i := 0
+    for i < size {
+        limbs_mul_u64(state, mul, product)
+        limbs_add(product, inc)
+        state[0] = product[0]
+        state[1] = product[1]
+        state[2] = product[2]
+        state[3] = product[3]
+        i = i + 1
+    }
+    return limbs_to_decimal(state)
+}
+
+// allocation_scan: bytes[i] = (i*31 + seed%251) % 251; checksum = byte sum (mod 2^64)
+fn allocation_scan(seed: int, size: int) -> str {
+    initial := seed % 251
+    bytes := mkslice(byte, size)
+    i := 0
+    for i < size {
+        bytes[i] = (i * 31 + initial) % 251
+        i = i + 1
+    }
+    // sum bytes as u64 limbs: keep low limb accumulation with carry via
+    // 32-bit pairs — byte sums fit easily: size <= 2^32, each <= 250, so
+    // the total fits in u64 but can pass 2^63; accumulate as limbs
+    sum := mkslice(int, 4)
+    i = 0
+    for i < size {
+        limbs_add_small(sum, bytes[i], 0)
+        i = i + 1
+    }
+    return limbs_to_decimal(sum)
+}
+
+// json_roundtrip: records {index, value}, encode/decode/validate, then
+// checksum = checksum*33 + index*31 + value (mod 2^64)
+fn json_record_encode(index: int, value: int) -> str {
+    return "{\"index\":" + itoa(index) + ",\"value\":" + itoa(value) + "}"
+}
+
+fn json_field_int(text: str, name: str) -> int {
+    // minimal scanner for {"index":N,"value":M}
+    key := "\"" + name + "\":"
+    at := find(text, key)
+    if at < 0 { return -1 }
+    start := at + len(key)
+    end := start
+    for end < len(text) {
+        c := byteat(text, end)
+        if c < 48 || c > 57 { break }
+        end = end + 1
+    }
+    [v, e] = strconv.atoi(substr(text, start, end))
+    if e != nil { return -1 }
+    return v
+}
+
+fn json_roundtrip(seed: int, size: int) -> str {
+    checksum := mkslice(int, 4)
+    product := mkslice(int, 4)
+    thirty_three := mkslice(int, 4)
+    limbs_of(33, thirty_three)
+    encoded := mkslice(str, size)
+    i := 0
+    for i < size {
+        value := seed + i * 31
+        encoded[i] = json_record_encode(i, value)
+        i = i + 1
+    }
+    i = 0
+    for i < size {
+        value := seed + i * 31
+        // decode + validate
+        di := json_field_int(encoded[i], "index")
+        dv := json_field_int(encoded[i], "value")
+        if di != i || dv != value { return "" }
+        // checksum = checksum*33 + i*31 + value
+        limbs_mul_u64(checksum, thirty_three, product)
+        addend := mkslice(int, 4)
+        limbs_of(i * 31 + value, addend)
+        limbs_add(product, addend)
+        checksum[0] = product[0]
+        checksum[1] = product[1]
+        checksum[2] = product[2]
+        checksum[3] = product[3]
+        i = i + 1
+    }
+    return limbs_to_decimal(checksum)
+}
+
 fn main() {
     mode := "compute"
     iterations := 1000000
-    if os.nargs() > 1 {
-        mode = os.args(1)
+    if os.nargs() > 1 { mode = os.args(1) }
+    if mode == "integer-chain" || mode == "allocation-scan" || mode == "json-roundtrip" || mode == "queue-storage-e2e" {
+        seed := 0
+        size := 0
+        if os.nargs() > 2 {
+            [s, e] = strconv.atoi(os.args(2))
+            if e != nil { println("seed must be an integer"); exit(2) }
+            seed = s
+        }
+        if os.nargs() > 3 {
+            [n, e] = strconv.atoi(os.args(3))
+            if e != nil { println("size must be an integer"); exit(2) }
+            size = n
+        }
+        if mode == "queue-storage-e2e" { mode = "integer-chain" }
+        if size <= 0 { println("size must be positive"); exit(2) }
+        if mode == "integer-chain" { println(integer_chain(seed, size)); return }
+        if mode == "allocation-scan" { println(allocation_scan(seed, size)); return }
+        println(json_roundtrip(seed, size))
+        return
     }
     if os.nargs() > 2 {
         [value, e] = strconv.atoi(os.args(2))

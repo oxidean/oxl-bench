@@ -56,3 +56,105 @@ export function createRun(profile: BenchmarkProfile, iterations: number): Promis
 export async function resetRuns(): Promise<void> {
   await request<{ status: string }>('/api/runs', { method: 'DELETE' });
 }
+export type ComparisonLanguage = 'oxl' | 'rust' | 'go';
+export type ComparisonCaseId = 'integer-chain' | 'allocation-scan' | 'json-roundtrip' | 'http-concurrency' | 'queue-storage-e2e';
+export type ComparisonState = 'queued' | 'running' | 'completed' | 'cancelled' | 'failed';
+export type ComparisonAttemptState = 'completed' | 'checksum_mismatch' | 'infrastructure_failed';
+
+export interface ComparisonAttempt {
+  run_id: string;
+  case_id: ComparisonCaseId;
+  language: ComparisonLanguage;
+  repetition: number;
+  order: number;
+  state: ComparisonAttemptState;
+  seed: number;
+  size: number;
+  checksum: string | null;
+  expected_checksum: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  error: string | null;
+  service_cpu_usec: number | null;
+  service_peak_rss_bytes: number | null;
+  child_elapsed_ns: number | null;
+  child_cpu_usec: number | null;
+  child_peak_rss_bytes: number | null;
+  queue_latency_ns: number | null;
+  completed_requests: number | null;
+  failed_requests: number | null;
+}
+
+export interface ComparisonCase {
+  id: ComparisonCaseId;
+  label: string;
+  default_size: number;
+  max_size: number;
+}
+
+export interface ComparisonProgress {
+  id: string;
+  status: ComparisonState;
+  requested_repetitions: number;
+  total_attempts: number;
+  completed_attempts: number;
+  current_case_id: ComparisonCaseId | null;
+  current_repetition: number | null;
+  current_language: ComparisonLanguage | null;
+  execution_order: ComparisonLanguage[];
+  cases: ComparisonCase[];
+  attempts: ComparisonAttempt[];
+  created_at: string;
+  finished_at: string | null;
+  error: string | null;
+}
+
+export interface ComparisonResourceSummary {
+  valid_samples: number;
+  median_service_cpu_usec: number | null;
+  min_service_cpu_usec: number | null;
+  max_service_cpu_usec: number | null;
+  median_service_peak_rss_bytes: number | null;
+  min_service_peak_rss_bytes: number | null;
+  max_service_peak_rss_bytes: number | null;
+  median_child_elapsed_ns: number | null;
+  min_child_elapsed_ns: number | null;
+  max_child_elapsed_ns: number | null;
+  median_child_cpu_usec: number | null;
+  min_child_cpu_usec: number | null;
+  max_child_cpu_usec: number | null;
+  median_child_peak_rss_bytes: number | null;
+  min_child_peak_rss_bytes: number | null;
+  max_child_peak_rss_bytes: number | null;
+  median_queue_latency_ns: number | null;
+  min_queue_latency_ns: number | null;
+  max_queue_latency_ns: number | null;
+}
+
+export interface ComparisonCaseResult {
+  case_id: ComparisonCaseId;
+  language: ComparisonLanguage;
+  requested_samples: number;
+  valid_samples: number;
+  failed_samples: number;
+  checksum_agrees: boolean;
+  incomplete: boolean;
+  resources: ComparisonResourceSummary;
+  attempts: ComparisonAttempt[];
+}
+
+export interface ComparisonDetail extends ComparisonProgress {
+  results: ComparisonCaseResult[];
+}
+
+export async function startComparison(): Promise<ComparisonProgress> {
+  return request<ComparisonProgress>('/api/v1/comparisons', { method: 'POST', body: '{}' });
+}
+
+export function getComparison(id: string): Promise<ComparisonDetail> {
+  return request<ComparisonDetail>(`/api/v1/comparisons/${encodeURIComponent(id)}`);
+}
+
+export async function cancelComparison(id: string): Promise<void> {
+  await request<{ status: string }>(`/api/v1/comparisons/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: '{}' });
+}

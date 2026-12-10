@@ -1,0 +1,20 @@
+FROM --platform=linux/arm64 debian:bookworm-slim AS oxl-toolchain
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gzip tar libsqlite3-0 libsqlite3-dev build-essential && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL https://github.com/oxidean/oxl/releases/download/v0.33.6/oxl-toolchain-linux-arm64.tar.gz -o /tmp/oxl.tar.gz \
+ && echo '1b4cff3ec1bae3c6965ec033c46830d1cdeb4b2c61ead3f279d1cdd3e95547d7  /tmp/oxl.tar.gz' | sha256sum -c - \
+ && mkdir -p /opt/oxl && tar -xzf /tmp/oxl.tar.gz -C /opt/oxl --strip-components=1
+WORKDIR /src
+COPY oxl.mod ./oxl.mod
+COPY backend/oxl.mod ./backend/oxl.mod
+COPY backend/main.oxl ./backend/main.oxl
+COPY backend/target.oxl ./backend/target.oxl
+COPY extra ./extra
+RUN /opt/oxl/oxl build backend/main.oxl -o /bench-oxl && /opt/oxl/oxl build backend/target.oxl -o /bench-target
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends time curl ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --from=oxl-toolchain /bench-oxl /bench-oxl
+COPY --from=oxl-toolchain /bench-target /bench-target
+ENV BENCHMARK_TARGET=/bench-target
+ENTRYPOINT ["/bin/sh", "-c", "/bench-oxl worker > /tmp/worker.log 2>&1 & exec /bench-oxl"]
+USER 65532:65532
