@@ -70,6 +70,7 @@ type Manifest struct {
 	ID                   string              `json:"id"`
 	Status               string              `json:"status"`
 	RequestedRepetitions int                 `json:"requested_repetitions"`
+	WarmupRepetitions    int                 `json:"warmup_repetitions,omitempty"`
 	TotalAttempts        int                 `json:"total_attempts"`
 	CompletedAttempts    int                 `json:"completed_attempts"`
 	CurrentCaseID        string              `json:"current_case_id,omitempty"`
@@ -91,7 +92,8 @@ type Manifest struct {
 	CPUModel             string              `json:"cpu_model"`
 	CPUCount             int                 `json:"cpu_count"`
 	MemoryBytes          uint64              `json:"memory_bytes"`
-	Kernel               string              `json:"kernel"`
+	CgroupScope          map[Language]string `json:"cgroup_scope,omitempty"`
+	PeakResetSupported   *bool               `json:"peak_reset_supported,omitempty"`
 	Toolchains           map[Language]string `json:"toolchains"`
 	ServiceURLs          map[Language]string `json:"-"`
 }
@@ -140,6 +142,26 @@ func newID() (string, error) {
 	x := hex.EncodeToString(b)
 	return x[:8] + "-" + x[8:12] + "-" + x[12:16] + "-" + x[16:20] + "-" + x[20:], nil
 }
+
+// envFile parses KEY=VALUE lines from <output>/<name> (written by
+// scripts/compare.sh on the host, e.g. cgroup-roots.env).
+func envFile(dir, name string) map[string]string {
+	b, e := os.ReadFile(filepath.Join(dir, name))
+	if e != nil {
+		return nil
+	}
+	out := map[string]string{}
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if k, v, ok := strings.Cut(line, "="); ok && k != "" && v != "" {
+			out[k] = v
+		}
+	}
+	return out
+}
 func orderForRound(n int) [3]Language {
 	all := [3][3]Language{{Oxl, Rust, Go}, {Rust, Go, Oxl}, {Go, Oxl, Rust}}
 	return all[n%3]
@@ -170,48 +192,49 @@ func parseKV(text string) (map[string]uint64, error) {
 	}
 	return values, s.Err()
 }
-func readCgroup(root string, reset bool) (cgroupSample, error) {
+func readCgroup(root string, reset bool) (cgroupSample, bool, error) {
 	b, e := os.ReadFile(filepath.Join(root, "cpu.stat"))
 	if e != nil {
-		return cgroupSample{}, e
+		return cgroupSample{}, false, e
 	}
 	cpu, e := parseKV(string(b))
 	if e != nil {
-		return cgroupSample{}, e
+		return cgroupSample{}, false, e
 	}
 	usage, ok := cpu["usage_usec"]
 	if !ok {
-		return cgroupSample{}, errors.New("cpu.stat has no usage_usec")
+		return cgroupSample{}, false, errors.New("cpu.stat has no usage_usec")
 	}
 	f, e := os.OpenFile(filepath.Join(root, "memory.peak"), os.O_RDWR, 0)
 	if e != nil {
-		return cgroupSample{}, e
+		return cgroupSample{}, false, e
 	}
 	defer f.Close()
 	b, e = io.ReadAll(f)
 	if e != nil {
-		return cgroupSample{}, e
+		return cgroupSample{}, false, e
 	}
 	var peak uint64
 	if _, e = fmt.Sscan(strings.TrimSpace(string(b)), &peak); e != nil {
-		return cgroupSample{}, e
+		return cgroupSample{}, false, e
 	}
-	if reset {
-		if _, e = f.WriteString("1"); e != nil {
-			return cgroupSample{}, e
-		}
-		if _, e = f.Seek(0, 0); e != nil {
-			return cgroupSample{}, e
-		}
-		b, e = io.ReadAll(f)
-		if e != nil {
-			return cgroupSample{}, e
-		}
-		if _, e = fmt.Sscan(strings.TrimSpace(string(b)), &peak); e != nil {
-			return cgroupSample{}, e
-		}
+	if !reset {
+		return cgroupSample{usage, peak}, true, nil
 	}
-	return cgroupSample{usage, peak}, nil
+	if _, e = f.WriteString("1"); e != nil {
+		return cgroupSample{usage, peak}, false, nil
+	}
+	if _, e = f.Seek(0, 0); e != nil {
+		return cgroupSample{usage, peak}, false, nil
+	}
+	b, e = io.ReadAll(f)
+	if e != nil {
+		return cgroupSample{usage, peak}, false, nil
+	}
+	if _, e = fmt.Sscan(strings.TrimSpace(string(b)), &peak); e != nil {
+		return cgroupSample{usage, peak}, false, nil
+	}
+	return cgroupSample{usage, peak}, true, nil
 }
 func subtractSample(a, b cgroupSample) (uint64, uint64, error) {
 	if b.cpu < a.cpu {
@@ -255,9 +278,12 @@ func (r *runner) health(ctx context.Context) error {
 	}
 	return nil
 }
-func (r *runner) run(ctx context.Context, caseID string, reps int, seed uint64) (*Manifest, error) {
+func (r *runner) run(ctx context.Context, caseID string, reps int, seed uint64, warmup int) (*Manifest, error) {
 	if reps < 1 || reps > 10 {
 		return nil, errors.New("repetitions must be 1..10")
+	}
+	if warmup < 0 || warmup > 10 {
+		return nil, errors.New("warmup must be 0..10")
 	}
 	selected := cases
 	if caseID != "" {
@@ -274,18 +300,55 @@ func (r *runner) run(ctx context.Context, caseID string, reps int, seed uint64) 
 	if err := r.health(ctx); err != nil {
 		return nil, fmt.Errorf("health preflight: %w", err)
 	}
-	cgroupRoot := env("COMPARISON_CGROUP_ROOT", "/sys/fs/cgroup")
-	if _, err := readCgroup(cgroupRoot, false); err != nil {
-		return nil, fmt.Errorf("cgroup v2 cpu.stat and memory.peak required before dispatch: %w", err)
+	sharedRoot := env("COMPARISON_CGROUP_ROOT", "/sys/fs/cgroup")
+	fileValues := envFile(r.output, "cgroup-roots.env")
+	// The env file is not the process environment; bridge the injected
+	// code revision before the manifest captures it.
+	if rev := fileValues["COMPARISON_CODE_REVISION"]; rev != "" {
+		os.Setenv("COMPARISON_CODE_REVISION", rev)
+	}
+	roots := make(map[Language]string, len(languages))
+	scope := make(map[Language]string, len(languages))
+	for _, l := range languages {
+		key := "COMPARISON_CGROUP_ROOT_" + strings.ToUpper(string(l))
+		root := sharedRoot
+		scope[l] = "machine"
+		if v := fileValues[key]; v != "" {
+			root = v
+			scope[l] = "container"
+		}
+		if v := os.Getenv(key); v != "" {
+			root = v
+			scope[l] = "container"
+		}
+		if _, _, err := readCgroup(root, false); err != nil {
+			return nil, fmt.Errorf("cgroup v2 counters for %s at %s required before dispatch: %w", l, root, err)
+		}
+		roots[l] = root
 	}
 	id, err := newID()
 	if err != nil {
 		return nil, err
 	}
-	m := &Manifest{ID: id, Status: "running", RequestedRepetitions: reps, TotalAttempts: len(selected) * reps * 3, ExecutionOrder: []Language{Oxl, Rust, Go, Rust, Go, Oxl, Go, Oxl, Rust}, Cases: selected, CreatedAt: time.Now().UTC(), OS: runtime.GOOS, Architecture: runtime.GOARCH, Hostname: hostname(), CodeRevision: codeRevision(), ConfigHash: configHash(), ServiceURLs: r.urls, Toolchains: map[Language]string{Oxl: "0.33.6", Rust: "0.1.0", Go: "go-1.26.1"}}
+	m := &Manifest{ID: id, Status: "running", RequestedRepetitions: reps, WarmupRepetitions: warmup, CgroupScope: scope, TotalAttempts: len(selected) * reps * 3, ExecutionOrder: []Language{Oxl, Rust, Go, Rust, Go, Oxl, Go, Oxl, Rust}, Cases: selected, CreatedAt: time.Now().UTC(), OS: runtime.GOOS, Architecture: runtime.GOARCH, Hostname: hostname(), CodeRevision: codeRevision(), ConfigHash: configHash(), ServiceURLs: r.urls, Toolchains: map[Language]string{Oxl: "0.33.6", Rust: "0.1.0", Go: "go-1.26.1"}}
 	m.Attempts = planOrder(selected, reps)
 	if err := r.persist(m); err != nil {
 		return nil, err
+	}
+	peakReset := true
+	for w := 0; w < warmup; w++ {
+		for _, c := range selected {
+			for _, l := range orderForRound(w) {
+				if ctx.Err() != nil {
+					break
+				}
+				wa := &Attempt{CaseID: c.ID, Language: l, Repetition: w + 1, State: "queued"}
+				if _, _, e := readCgroup(roots[l], true); e == nil {
+					_ = r.runAttempt(ctx, wa)
+				}
+				time.Sleep(500 * time.Millisecond)
+			}
+		}
 	}
 	for i := range m.Attempts {
 		a := &m.Attempts[i]
@@ -300,7 +363,10 @@ func (r *runner) run(ctx context.Context, caseID string, reps int, seed uint64) 
 		m.CurrentLanguage = a.Language
 		a.Seed = seed
 		a.StartedAt = time.Now().UTC()
-		before, e := readCgroup(cgroupRoot, true)
+		before, resetOK, e := readCgroup(roots[a.Language], true)
+		if !resetOK {
+			peakReset = false
+		}
 		if e != nil {
 			a.State = "infrastructure_failed"
 			a.Error = e.Error()
@@ -310,7 +376,7 @@ func (r *runner) run(ctx context.Context, caseID string, reps int, seed uint64) 
 			a.State = "infrastructure_failed"
 			a.Error = e.Error()
 		}
-		after, e := readCgroup(cgroupRoot, false)
+		after, _, e := readCgroup(roots[a.Language], false)
 		if e != nil {
 			a.State = "infrastructure_failed"
 			a.Error = e.Error()
@@ -328,6 +394,7 @@ func (r *runner) run(ctx context.Context, caseID string, reps int, seed uint64) 
 		}
 		time.Sleep(time.Second)
 	}
+	m.PeakResetSupported = &peakReset
 	done := time.Now().UTC()
 	m.FinishedAt = &done
 	if m.Status != "cancelled" {
@@ -506,11 +573,14 @@ func (r *runner) persist(m *Manifest) error {
 	return nil
 }
 func codeRevision() string {
+	if v := os.Getenv("COMPARISON_CODE_REVISION"); v != "" {
+		return v
+	}
 	x, _ := exec.Command("git", "rev-parse", "HEAD").Output()
 	return strings.TrimSpace(string(x))
 }
 func configHash() string {
-	x := sha256.Sum256([]byte("1cpu:1g:128pids"))
+	x := sha256.Sum256([]byte("1cpu:2g:128pids"))
 	return hex.EncodeToString(x[:])
 }
 func hostname() string { x, _ := os.Hostname(); return x }

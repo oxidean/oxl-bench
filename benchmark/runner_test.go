@@ -3,7 +3,9 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestOrderRotation(t *testing.T) {
@@ -48,9 +50,53 @@ func TestReadCgroupSample(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "memory.peak"), []byte("4096\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	sample, err := readCgroup(root, false)
-	if err != nil || sample.cpu != 10 || sample.memory != 4096 {
-		t.Fatalf("sample=%+v err=%v", sample, err)
+	sample, resetOK, err := readCgroup(root, false)
+	if err != nil || !resetOK || sample.cpu != 10 || sample.memory != 4096 {
+		t.Fatalf("sample=%+v resetOK=%v err=%v", sample, resetOK, err)
+	}
+}
+func TestEnvFileKeys(t *testing.T) {
+	dir := t.TempDir()
+	if got := envFile(dir, "cgroup-roots.env"); got != nil {
+		t.Fatalf("missing file returned %v", got)
+	}
+	content := "COMPARISON_CGROUP_ROOT_OXL=/c/oxl\nCOMPARISON_CGROUP_ROOT_GO=/c/go\nCOMPARISON_CODE_REVISION=abc123\nIGNORED=1\nbroken-line\n\n"
+	if err := os.WriteFile(filepath.Join(dir, "cgroup-roots.env"), []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got := envFile(dir, "cgroup-roots.env")
+	if got["COMPARISON_CGROUP_ROOT_OXL"] != "/c/oxl" || got["COMPARISON_CGROUP_ROOT_GO"] != "/c/go" {
+		t.Fatalf("roots=%v", got)
+	}
+	if got["COMPARISON_CODE_REVISION"] != "abc123" {
+		t.Fatalf("revision=%q", got["COMPARISON_CODE_REVISION"])
+	}
+	if _, ok := got["COMPARISON_CGROUP_ROOT_RUST"]; ok {
+		t.Fatal("unexpected rust root")
+	}
+}
+func TestReportRendersParityAndFailures(t *testing.T) {
+	m := &Manifest{ID: "abc", Status: "completed", RequestedRepetitions: 2, TotalAttempts: 6, CompletedAttempts: 6, CodeRevision: "0123456789abcdef", CgroupScope: map[Language]string{Oxl: "container", Rust: "container", Go: "machine"}}
+	finished := time.Now().UTC()
+	for _, l := range languages {
+		m.Attempts = append(m.Attempts, Attempt{RunID: "r" + string(l), CaseID: "integer-chain", Language: l, Repetition: 1, State: "completed", Checksum: "1111", Resource: Resource{ChildElapsedNS: new(uint64(1000)), ServiceCPUUsec: new(uint64(100)), ChildPeakRSSBytes: new(uint64(2048))}, FinishedAt: finished})
+	}
+	for _, l := range languages {
+		sum := "2222"
+		if l == Go {
+			sum = "3333"
+		}
+		m.Attempts = append(m.Attempts, Attempt{RunID: "j" + string(l), CaseID: "json-roundtrip", Language: l, Repetition: 1, State: "completed", Checksum: sum, Resource: Resource{ChildElapsedNS: new(uint64(500))}, FinishedAt: finished})
+	}
+	m.Attempts = append(m.Attempts, Attempt{CaseID: "integer-chain", Language: Go, Repetition: 2, State: "infrastructure_failed", Error: "workload exceeded 120 seconds", FinishedAt: finished})
+	out, err := renderReport(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"# Comparison `abc`", "checksum match", "checksum **mismatch**", "1/2", "workload exceeded 120 seconds", "oxl=container", "2 requested (0 warmup discarded)"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("report missing %q:\n%s", want, out)
+		}
 	}
 }
 func TestCgroupSampleDelta(t *testing.T) {

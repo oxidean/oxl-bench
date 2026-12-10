@@ -1,0 +1,69 @@
+name: benchmark-comparison
+
+# Manual three-language backend comparison (Oxl vs Rust vs Go).
+# Runs the identical-container suite on a Linux runner with cgroup v2,
+# which gives true per-container cpu.stat/memory.peak attribution that
+# macOS podman-machine sampling cannot provide.
+on:
+  workflow_dispatch:
+    inputs:
+      case:
+        description: "Single case (empty = full suite: integer-chain, allocation-scan, json-roundtrip, http-concurrency, queue-storage-e2e)"
+        required: false
+        default: ""
+        type: string
+      repetitions:
+        description: "Repetitions per case/language (full protocol = 10)"
+        required: false
+        default: "10"
+        type: string
+      warmup:
+        description: "Discarded warmup rounds per case"
+        required: false
+        default: "1"
+        type: string
+      seed:
+        description: "Workload seed"
+        required: false
+        default: "42"
+        type: string
+      runs_on:
+        description: "Runner label (shared runners are noisier; dedicated/larger runners give cleaner medians)"
+        required: false
+        default: "ubuntu-latest"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  comparison:
+    runs-on: ${{ inputs.runs_on }}
+    timeout-minutes: 240
+    env:
+      CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start comparison stack
+        run: ./scripts/compare.sh up
+
+      - name: Run comparison
+        run: |
+          ARGS=()
+          if [ -n "${{ inputs.case }}" ]; then ARGS+=(--case "${{ inputs.case }}"); fi
+          ./scripts/compare.sh run "${ARGS[@]}" --repetitions "${{ inputs.repetitions }}" --warmup "${{ inputs.warmup }}" --seed "${{ inputs.seed }}"
+
+      - name: Write job summary
+        if: always()
+        run: ./scripts/compare.sh report >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload raw results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: comparison-results-${{ github.run_id }}
+          path: |
+            .local/comparisons/*/manifest.json
+            .local/comparisons/*/attempts.jsonl
+          if-no-files-found: warn

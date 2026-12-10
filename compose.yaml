@@ -43,7 +43,7 @@ services:
     build: {context: ., dockerfile: backend/Containerfile.oxl}
     image: fullstack-bench/oxl:local
     cpus: 1.0
-    mem_limit: 1g
+    mem_limit: 2g
     pids_limit: 128
     read_only: true
     tmpfs: ["/tmp:rw,noexec,nosuid,size=64m"]
@@ -51,7 +51,6 @@ services:
     environment: {FLOCI_ENDPOINT: http://floci-oxl:4566, BENCHMARK_LANGUAGE: oxl, BENCHMARK_VERSION: "0.33.6", AWS_ACCESS_KEY_ID: test, AWS_SECRET_ACCESS_KEY: test, AWS_DEFAULT_REGION: us-east-1}
     depends_on: {floci-oxl: {condition: service_healthy}}
     networks: [comparison-oxl]
-    ports: ["127.0.0.1:18081:8080"]
     healthcheck: &service-health
       test: ["CMD", "/usr/bin/curl", "-fsS", "http://127.0.0.1:8080/api/v1/health"]
       interval: 2s
@@ -65,14 +64,13 @@ services:
     build: {context: ./backend/rust, dockerfile: Containerfile}
     image: fullstack-bench/rust:local
     cpus: 1.0
-    mem_limit: 1g
+    mem_limit: 2g
     pids_limit: 128
     tmpfs: ["/tmp:rw,noexec,nosuid,size=64m"]
     user: "65532:65532"
     environment: {FLOCI_ENDPOINT: http://floci-rust:4566, BENCHMARK_LANGUAGE: rust, BENCHMARK_VERSION: "0.1.0"}
     depends_on: {floci-rust: {condition: service_healthy}}
     networks: [comparison-rust]
-    ports: ["127.0.0.1:18082:8080"]
     healthcheck: *service-health
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -82,7 +80,7 @@ services:
     build: {context: ./backend/go, dockerfile: Containerfile}
     image: fullstack-bench/go:local
     cpus: 1.0
-    mem_limit: 1g
+    mem_limit: 2g
     pids_limit: 128
     read_only: true
     tmpfs: ["/tmp:rw,noexec,nosuid,size=64m"]
@@ -90,7 +88,6 @@ services:
     environment: {FLOCI_ENDPOINT: http://floci-go:4566, BENCHMARK_LANGUAGE: go, BENCHMARK_VERSION: "go-1.26.1"}
     depends_on: {floci-go: {condition: service_healthy}}
     networks: [comparison-go]
-    ports: ["127.0.0.1:18083:8080"]
     healthcheck: *service-health
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -105,10 +102,11 @@ services:
     cgroup: host
     user: "0:0"
     privileged: true
-    networks: [comparison-oxl, comparison-rust, comparison-go]
+    networks: [comparison-oxl, comparison-rust, comparison-go, comparison-control]
     ports: ["127.0.0.1:8090:8090"]
     depends_on: {bench-oxl: {condition: service_healthy}, bench-rust: {condition: service_healthy}, bench-go: {condition: service_healthy}}
 networks:
+  comparison-control: {}
   comparison-oxl: {internal: true}
   comparison-rust: {internal: true}
   comparison-go: {internal: true}

@@ -9,30 +9,44 @@ displays triggers, live metric cards, and run history.
 ## Backend comparison (Oxl vs Rust vs Go)
 
 The same benchmark suite also ships as native Rust (`backend/rust/`, Axum +
-serde) and Go (`backend/go/`, stdlib `net/http`) services. Each language runs
-in its own 1 vCPU / 1 GiB / 128-PID container with its own isolated Floci
+in its own 1 vCPU / 2 GiB / 128-PID container with its own isolated Floci
 instance, executes matched workloads (`integer-chain`, `allocation-scan`,
 `json-roundtrip`, `http-concurrency`, `queue-storage-e2e`) as child processes
 measured with `/usr/bin/time`, and persists durable records in its own
 DynamoDB table via SNS → SQS with at-least-once reconciliation.
 
 The comparison orchestrator (`benchmark/`, Go) dispatches each case 10 times
-per language in rotating order (Oxl→Rust→Go / Rust→Go→Oxl / Go→Oxl→Rust),
-samples cgroup v2 `cpu.stat` + `memory.peak` deltas per window, validates
-cross-language checksum parity, and writes JSONL + summary files under
-`.local/comparisons/`. It exposes the browser-facing control API on port 8090.
+per language in rotating order (Oxl->Rust->Go / Rust->Go->Oxl / Go->Oxl->Rust),
+optionally after discarded warmup rounds, samples per-container cgroup v2
+`cpu.stat` + `memory.peak` deltas (each service container's own cgroup, not the
+whole machine), validates cross-language checksum parity, and writes JSONL +
+summary files under `.local/comparisons/`. It exposes the browser-facing
+control API on port 8090.
+
+`scripts/compare.sh` uses `podman compose` by default; set
+`CONTAINER_ENGINE=docker` to run the same stack with Docker (as the manual
+GitHub Actions workflow does). `./scripts/compare.sh report` prints a Markdown
+summary (medians, spreads, checksum parity, failures) of the latest comparison.
+
+The suite also runs on demand in CI: use the `benchmark-comparison` workflow's
+"Run workflow" button (case, repetitions, warmup, seed, and runner are
+inputs). Shared GitHub runners are noisier than a dedicated machine, so treat
+their absolute numbers with care; cross-language parity checks stay valid.
 
 ```sh
 ./scripts/compare.sh up      # start the comparison stack (7 containers)
 ./scripts/compare.sh run --repetitions 10 --seed 42              # full suite: 150 attempts
-./scripts/compare.sh run --case integer-chain --repetitions 1    # bounded smoke: 3 attempts
+./scripts/compare.sh run --case integer-chain --repetitions 1 --warmup 1 --seed 42 # bounded smoke: 3 attempts + warmup
 ./scripts/compare.sh status && ./scripts/compare.sh down
 ```
 
-Container counters require cgroup v2 inside the container runtime. On macOS
-(Podman machine) the runner samples the VM's `machine.slice` counters shared
-by all comparison containers; per-container attribution and the full
-150-attempt acceptance run need a native Linux host.
+Container counters require cgroup v2 inside the container runtime; the runner
+fails before dispatching when they are unavailable. The 2 GiB service limit is
+identical for all three languages and exists because the Oxl interpreter's
+workload child legitimately peaks near 1 GiB on `integer-chain` (a real
+comparison insight: Rust peaks at ~3 MiB and Go at ~40 MiB for the same work).
+Backend service containers sit on `internal: true` networks, so they expose no
+host ports; reach them through the runner or `compose exec`.
 
 The SPA's Comparison tab drives the orchestrator: one action starts the full
 suite, progress polls every 2 s, and the case tables show per-language

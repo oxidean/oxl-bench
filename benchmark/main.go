@@ -15,7 +15,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: benchmark run|serve")
+		fmt.Fprintln(os.Stderr, "usage: benchmark run|serve|report")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
@@ -23,25 +23,24 @@ func main() {
 		runCLI(os.Args[2:])
 	case "serve":
 		serve()
+	case "report":
+		reportCLI(os.Args[2:])
 	default:
-		fmt.Fprintln(os.Stderr, "usage: benchmark run|serve")
+		fmt.Fprintln(os.Stderr, "usage: benchmark run|serve|report")
 		os.Exit(2)
 	}
 }
 func runCLI(args []string) {
 	flags := flag.NewFlagSet("run", flag.ExitOnError)
-	caseID := flags.String("case", "", "case in smoke mode")
-	repetitions := flags.Int("repetitions", 10, "10 for suite, 1 for smoke")
+	caseID := flags.String("case", "", "single case (optional)")
+	repetitions := flags.Int("repetitions", 10, "repetitions per case/language (1..10)")
+	warmup := flags.Int("warmup", 0, "discarded warmup rounds per case (0..10)")
 	seed := flags.Uint64("seed", 42, "workload seed")
 	_ = flags.Parse(args)
-	if (*caseID == "" && *repetitions != 10) || (*caseID != "" && *repetitions != 1) {
-		fmt.Fprintln(os.Stderr, "use 10 repetitions for suite or 1 for --case smoke")
-		os.Exit(2)
-	}
 	r := &runner{http: &http.Client{Timeout: 10 * time.Second}, urls: defaultURLs(), output: env("COMPARISON_OUTPUT_DIR", ".local/comparisons")}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	manifest, err := r.run(ctx, *caseID, *repetitions, *seed)
+	manifest, err := r.run(ctx, *caseID, *repetitions, *seed, *warmup)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -70,7 +69,7 @@ func serve() {
 		r.mu.Unlock()
 		writeJSON(w, 202, m)
 		go func() {
-			result, err := r.run(ctx, "", 10, 42)
+			result, err := r.run(ctx, "", 10, 42, 1)
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			if err != nil {
