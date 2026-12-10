@@ -21,7 +21,7 @@ type TabId = (typeof TABS)[number]['id'];
 
 function TabButton(props: { tab: TabId; label: string; icon: typeof Gauge; active: boolean; onSelect: (id: TabId) => void }) @{
   const Icon = props.icon;
-  <button id={`tab-${props.tab}`} type="button" role="tab" aria-selected={props.active} aria-controls="dashboard-panel" tabIndex={props.active ? 0 : -1} class={['inline-flex min-h-11 items-center gap-2 rounded-lg px-4 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring', props.active ? 'bg-secondary text-foreground shadow-sm' : 'text-foreground/80 hover:bg-muted hover:text-foreground']} onClick={() => props.onSelect(props.tab)}>
+  <button id={`tab-${props.tab}`} type="button" role="tab" aria-selected={props.active} aria-controls="dashboard-panel" tabIndex={props.active ? 0 : -1} class={['inline-flex min-h-11 items-center gap-2 rounded-lg border px-4 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring', props.active ? 'border-primary bg-primary text-primary-foreground shadow-sm' : 'border-border bg-muted text-foreground hover:border-primary hover:bg-primary hover:text-primary-foreground']} onClick={() => props.onSelect(props.tab)}>
     <Icon size={15} aria-hidden="true" /> {props.label as string}
   </button>
 }

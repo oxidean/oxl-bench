@@ -17,6 +17,27 @@ async function expectTooltipNearMarker(tooltip: Locator, marker: Locator) {
   expect(Math.max(tooltipBox!.y - markerCenterY, markerCenterY - (tooltipBox!.y + tooltipBox!.height), 0)).toBeLessThanOrEqual(16);
 }
 
+async function expectTabContrast(tabs: Locator, selectedIndex: number) {
+  await tabs.nth(selectedIndex).click();
+  for (let index = 0; index < 3; index += 1) {
+    const tab = tabs.nth(index);
+    for (const hover of [false, true]) {
+      if (hover) await tab.hover();
+      const contrast = await tab.evaluate((element) => {
+        const style = getComputedStyle(element);
+        const luminance = (color: string) => color.match(/[\d.]+/g)!.slice(0, 3).map((channel) => { const linear = Number(channel) / 255; return linear <= 0.04045 ? linear / 12.92 : ((linear + 0.055) / 1.055) ** 2.4; }).reduce((total, channel, channelIndex) => total + Number(channel) * [0.2126, 0.7152, 0.0722][channelIndex], 0);
+        const foreground = luminance(style.color);
+        const background = luminance(style.backgroundColor);
+        return { selected: element.getAttribute('aria-selected'), ratio: (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05), background: style.backgroundColor };
+      });
+      expect(contrast.selected).toBe(index === selectedIndex ? 'true' : 'false');
+      expect(contrast.background).not.toBe('rgba(0, 0, 0, 0)');
+      expect(contrast.ratio).toBeGreaterThanOrEqual(4.5);
+    }
+  }
+  await tabs.nth(selectedIndex).click();
+}
+
 async function screenshotSnapshot(page: import('playwright').Page, snapshotName: string) {
   const image = PNG.sync.read(await page.screenshot({ fullPage: true, animations: 'disabled' }));
   const path = new URL(`./snapshots/${snapshotName}`, import.meta.url);
@@ -44,6 +65,8 @@ test('overview desktop snapshot preserves KPI, queue, latest run and runner', as
     await visible(app.page.getByRole('heading', { name: 'Queue handoff' }));
     await visible(app.page.getByRole('heading', { name: 'Latest completed run' }));
     await visible(app.page.getByRole('heading', { name: 'Run a benchmark' }));
+    const tabs = app.page.getByRole('tab');
+    await expectTabContrast(tabs, 0);
     await screenshotSnapshot(app.page, 'oxidean-dashboard-desktop.png');
     const tooltip = app.page.locator('[data-chart-tooltip="e2e-1001"]');
     const point = app.page.locator('svg[aria-label^="Compute throughput"] circle[fill="transparent"]').first();
@@ -75,7 +98,9 @@ test('history and insights screenshots cover metrics and bottleneck views', asyn
   const app = await startApp();
   try {
     await app.page.goto(app.origin);
-    await app.page.getByRole('tab', { name: 'Run history' }).click();
+    const tabs = app.page.getByRole('tab');
+    await expectTabContrast(tabs, 1);
+    await tabs.nth(1).click();
     await visible(app.page.getByRole('columnheader', { name: 'Peak RSS' }));
     await visible(app.page.getByRole('heading', { name: 'Run history' }));
     const firstRun = app.page.getByRole('button', { name: 'Inspect run e2e-1001' });
@@ -181,9 +206,10 @@ test('mobile overview and insights tooltips stay within viewport', async () => {
     await visible(app.page.getByRole('heading', { name: 'Benchmark console' }));
     expect(await app.page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
     await screenshotSnapshot(app.page, 'oxidean-dashboard-mobile.png');
+    const tabs = app.page.getByRole('tab');
+    await expectTabContrast(tabs, 0);
     const throughputPoint = app.page.locator('svg[aria-label^="Compute throughput"] circle[fill="transparent"]').first();
     await throughputPoint.hover();
-    await app.page.waitForFunction(() => document.querySelector('[data-chart-tooltip="e2e-1001"]') instanceof HTMLElement);
     const throughputTooltip = app.page.locator('[data-chart-tooltip="e2e-1001"]');
     await visible(throughputTooltip);
     const throughputBox = await throughputTooltip.boundingBox();
