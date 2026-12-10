@@ -27,7 +27,7 @@ function TabButton(props: { tab: TabId; label: string; icon: typeof Gauge; activ
 }
 
 function Panel(props: { title: string; subtitle?: string; children?: OctaneNode }) @{
-  <section class="rounded-xl border border-border bg-card p-5 shadow-sm sm:p-6">
+  <section class="min-w-0 rounded-xl border border-border bg-card p-5 shadow-sm sm:p-6">
     <div class="mb-5 border-b border-border/80 pb-4">
       <h2 class="font-display text-xl font-semibold tracking-tight text-foreground">{props.title as string}</h2>
       @if (props.subtitle) { <p class="mt-1.5 max-w-3xl text-sm leading-relaxed text-muted-foreground">{props.subtitle as string}</p> }
@@ -153,7 +153,7 @@ export function App() @{
   <>
     <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-card focus:px-4 focus:py-3 focus:text-foreground focus:outline-2 focus:outline-ring">Skip to dashboard</a>
     <div class="min-h-screen bg-background text-foreground">
-      <header class="sticky top-0 z-10 flex min-h-14 items-center justify-between border-b border-border bg-header/95 px-4 backdrop-blur-md sm:px-6 xl:px-10">
+      <header class="relative z-10 flex min-h-14 items-center justify-between border-b border-border bg-header px-4 sm:px-6 xl:px-10">
         <a href="#main-content" class="flex items-center gap-3 rounded-md focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring">
           <img src="/oxidean-mark.svg" alt="" width="32" height="32" class="size-8 rounded-lg bg-card p-1" />
           <span>
@@ -183,7 +183,7 @@ export function App() @{
 
         @if (error) { <p class="mt-4 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-rose-200" role="alert">{error as string}</p> }
 
-        <div class="mt-6 grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_20rem]">
+        <div class="mt-6 grid min-w-0 items-start gap-4 overflow-x-clip xl:grid-cols-[minmax(0,1fr)_20rem]">
           <div class="min-w-0">
             <div role="tablist" aria-label="Dashboard views" onKeyDown={onTabKey} class="mb-4 inline-flex max-w-full gap-1 overflow-x-auto rounded-xl border border-border bg-card p-1">
               @for (const item of TABS; key item.id) {

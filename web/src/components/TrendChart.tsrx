@@ -5,8 +5,24 @@ const W = 620;
 const H = 236;
 const LEFT = 76;
 const RIGHT = 24;
-const TOP = 26;
 const BOTTOM = 40;
+const TOP = 26;
+const TOOLTIP_W = 320;
+const TOOLTIP_H = 96;
+
+function tooltipWidth(): number {
+  return Math.min(TOOLTIP_W, W - LEFT - RIGHT);
+}
+
+function tooltipLeft(pointX: number): number {
+  const width = tooltipWidth();
+  return pointX > (LEFT + W - RIGHT) / 2 ? LEFT : W - RIGHT - width;
+}
+
+function tooltipTop(pointY: number): number {
+  const top = pointY > (TOP + H - BOTTOM) / 2 ? TOP : H - BOTTOM - TOOLTIP_H;
+  return Math.max(TOP, top);
+}
 
 function rateTicks(min: number, max: number): number[] {
   const span = max - min;
@@ -48,8 +64,8 @@ export function TrendChart(props: { points: TrendPoint[] }) @{
       <div><span class="text-foreground/80">First → latest</span><strong class={['ml-2 font-mono text-sm font-semibold tabular-nums', change !== null && change < 0 ? 'text-warning' : 'text-success']}>{change === null ? '—' : `${change > 0 ? '+' : ''}${change.toFixed(1)}%`}</strong></div>
       <div><span class="text-muted-foreground">Samples</span><strong class="ml-2 font-mono text-sm tabular-nums text-foreground">{n}</strong></div>
     </div>
-    <div class="overflow-hidden rounded-lg border border-border bg-background/50 p-2 sm:p-3">
-      <svg viewBox={`0 0 ${W} ${H}`} class="h-56 w-full" role="group" aria-label="Compute throughput history. Focus or hover a data point for run details.">
+    <div class="overflow-x-auto rounded-lg border border-border bg-background/50 p-2 sm:p-3">
+      <svg viewBox={`0 0 ${W} ${H}`} class="h-auto min-w-[520px] w-full" role="group" aria-label="Compute throughput history. Focus or hover a data point for run details.">
         @for (const tick of ticks; key tick) {
           <>
             <line x1={LEFT} y1={y(tick)} x2={W - RIGHT} y2={y(tick)} class="stroke-border" stroke-width="0.8" stroke-dasharray="3 4" />
@@ -60,14 +76,16 @@ export function TrendChart(props: { points: TrendPoint[] }) @{
         <line x1={LEFT} y1={TOP} x2={LEFT} y2={TOP + plotHeight} class="stroke-border" stroke-width="1.2" />
         <path d={path} fill="none" class="stroke-chart-2" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
         @for (const p of points; key p.id) {
-          <g class="group/point" tabindex="0" role="img" aria-label={`Run ${p.id}, ${formatRate(p.itps)} iterations per second, ${formatRate(p.iterations)} iterations, ${p.elapsedMs === null ? 'wall time unavailable' : formatDuration(p.elapsedMs)}, ${p.cpuMs === null ? 'CPU time unavailable' : formatDuration(p.cpuMs)}, ${p.peakRssBytes === null ? 'peak memory unavailable' : formatMb(p.peakRssBytes)}, ${formatTime(p.t)}`}>
+          <g class="group/point" tabindex="0" role="img" style="isolation: isolate" aria-label={`Run ${p.id}, ${formatRate(p.itps)} iterations per second, ${formatRate(p.iterations)} iterations, ${p.elapsedMs === null ? 'wall time unavailable' : formatDuration(p.elapsedMs)}, ${p.cpuMs === null ? 'CPU time unavailable' : formatDuration(p.cpuMs)}, ${p.peakRssBytes === null ? 'peak memory unavailable' : formatMb(p.peakRssBytes)}, ${formatTime(p.t)}`}>
             <circle cx={x(points.indexOf(p))} cy={y(p.itps)} r="13" fill="transparent" pointer-events="all" />
-            <circle cx={x(points.indexOf(p))} cy={y(p.itps)} r="5" class="fill-chart-1 stroke-background stroke-2 transition-all group-hover/point:r-7 group-focus/point:r-7" pointer-events="none" />
+            <circle cx={x(points.indexOf(p))} cy={y(p.itps)} r="8" class="fill-none stroke-chart-1 stroke-2 opacity-0 group-hover/point:opacity-100 group-focus/point:opacity-100" pointer-events="none" />
+            <circle data-chart-marker={p.id} cx={x(points.indexOf(p))} cy={y(p.itps)} r="5" class="fill-chart-1 stroke-background stroke-2" pointer-events="none" />
             <g data-chart-tooltip={p.id} class="pointer-events-none opacity-0 transition-opacity group-hover/point:opacity-100 group-focus/point:opacity-100">
-              <rect x={Math.min(Math.max(x(points.indexOf(p)) - 104, LEFT), W - RIGHT - 208)} y={Math.max(TOP, y(p.itps) - 78)} width="208" height="68" rx="8" class="fill-card stroke-border" />
-              <text x={Math.min(Math.max(x(points.indexOf(p)) - 90, LEFT + 14), W - RIGHT - 194)} y={Math.max(TOP + 17, y(p.itps) - 59)} class="fill-foreground" font-size="12" font-weight="700">{`Run #${p.id} · ${formatTime(p.t)}`}</text>
-              <text x={Math.min(Math.max(x(points.indexOf(p)) - 90, LEFT + 14), W - RIGHT - 194)} y={Math.max(TOP + 37, y(p.itps) - 39)} class="fill-chart-2" font-size="12">{`${formatRate(p.itps)} iterations/sec`}</text>
-              <text x={Math.min(Math.max(x(points.indexOf(p)) - 90, LEFT + 14), W - RIGHT - 194)} y={Math.max(TOP + 55, y(p.itps) - 21)} class="fill-muted-foreground" font-size="11">{`${formatRate(p.iterations)} iters · wall ${p.elapsedMs === null ? 'n/a' : formatDuration(p.elapsedMs)} · CPU ${p.cpuMs === null ? 'n/a' : formatDuration(p.cpuMs)} · RSS ${p.peakRssBytes === null ? 'n/a' : formatMb(p.peakRssBytes)}`}</text>
+              <rect x={tooltipLeft(x(points.indexOf(p)))} y={tooltipTop(y(p.itps))} width={tooltipWidth()} height={TOOLTIP_H} rx="8" class="fill-card stroke-border" />
+              <text x={tooltipLeft(x(points.indexOf(p))) + 12} y={tooltipTop(y(p.itps)) + 16} class="fill-foreground" font-size="12" font-weight="700">{`Run #${p.id} · ${formatTime(p.t)}`}</text>
+              <text x={tooltipLeft(x(points.indexOf(p))) + 12} y={tooltipTop(y(p.itps)) + 35} class="fill-chart-2" font-size="12">{`${formatRate(p.itps)} it/s · ${formatRate(p.iterations)} iterations`}</text>
+              <text x={tooltipLeft(x(points.indexOf(p))) + 12} y={tooltipTop(y(p.itps)) + 54} class="fill-muted-foreground" font-size="11">{`Wall ${p.elapsedMs === null ? 'n/a' : formatDuration(p.elapsedMs)} · CPU ${p.cpuMs === null ? 'n/a' : formatDuration(p.cpuMs)}`}</text>
+              <text x={tooltipLeft(x(points.indexOf(p))) + 12} y={tooltipTop(y(p.itps)) + 73} class="fill-muted-foreground" font-size="11">{`Peak RSS ${p.peakRssBytes === null ? 'n/a' : formatMb(p.peakRssBytes)}`}</text>
             </g>
           </g>
         }

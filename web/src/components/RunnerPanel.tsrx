@@ -76,13 +76,13 @@ export function RunnerPanel(props: { onStart: (profile: BenchmarkProfile, iterat
             }
           </div>
         } @else {
-          <label class={['flex min-h-[76px] cursor-pointer items-start gap-3 rounded-xl border p-4 transition-colors focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-ring', selected === item.id ? 'border-primary/60 bg-primary/5' : 'border-border bg-muted/20 hover:border-ring/50']}>
-            <input type="radio" name="workload" value={item.id} checked={selected === item.id} onChange={() => select(item.id)} class="mt-1 size-4 shrink-0 accent-primary" />
-            <span class="min-w-0 flex-1">
-              <span class="flex items-center justify-between gap-2"><span class="font-semibold text-foreground">{item.name as string}</span><span class="rounded border border-border bg-background/50 px-2 py-1 text-xs font-medium text-foreground/80">{item.measure as string}</span></span>
-              <span class="mt-1 block text-sm leading-relaxed text-muted-foreground">{item.description as string}</span>
+          <label class={['grid min-h-[84px] cursor-pointer grid-cols-[1rem_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-xl border p-4 transition-colors focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-ring', selected === item.id ? 'border-primary/60 bg-primary/5' : 'border-border bg-muted/20 hover:border-ring/50']}>
+            <input type="radio" name="workload" value={item.id} checked={selected === item.id} onChange={() => select(item.id)} class="col-start-1 row-start-1 mt-1 size-4 shrink-0 accent-primary" />
+            <span class="col-start-2 row-start-1 min-w-0">
+              <span class="flex flex-wrap items-center gap-x-2 gap-y-1"><span class="font-semibold text-foreground">{item.name as string}</span><span class="rounded border border-border bg-background/50 px-2 py-1 text-xs font-medium text-foreground/80">{item.measure as string}</span></span>
+              <span class="mt-1 block text-sm leading-relaxed text-foreground/75">{item.description as string}</span>
             </span>
-            <span class="shrink-0 text-right font-mono text-sm font-semibold tabular-nums text-primary">{formatRate(item.iterations ?? 0)}<span class="ml-1 font-sans font-medium text-foreground/70">iters</span></span>
+            <span class="col-start-2 row-start-2 break-words font-mono text-sm font-semibold tabular-nums text-primary">{`${formatRate(item.iterations ?? 0)} iterations`}</span>
           </label>
         }
       }

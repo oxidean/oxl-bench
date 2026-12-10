@@ -1,3 +1,4 @@
+import { useState } from 'octane';
 import type { ScatterPoint } from '../lib/stats';
 import { formatDuration, formatMb, formatRate, formatTime } from '../lib/format';
 
@@ -7,6 +8,22 @@ const LEFT = 78;
 const RIGHT = 22;
 const TOP = 28;
 const BOTTOM = 54;
+const TOOLTIP_W = 320;
+const TOOLTIP_H = 100;
+
+function tooltipWidth(): number {
+  return Math.min(TOOLTIP_W, W - LEFT - RIGHT);
+}
+
+function tooltipLeft(pointX: number): number {
+  const width = tooltipWidth();
+  return Math.min(Math.max(pointX - width / 2, LEFT), W - RIGHT - width);
+}
+
+function tooltipTop(pointY: number): number {
+  const top = pointY > (TOP + H - BOTTOM) / 2 ? TOP : H - BOTTOM - TOOLTIP_H;
+  return Math.max(TOP, top);
+}
 
 const PROFILE_DOT: Record<'compute' | 'memory', string> = {
   compute: 'fill-chart-1',
@@ -51,15 +68,17 @@ export function ScatterChart(props: { points: ScatterPoint[] }) @{
     if (xTicks.length > 4) xTicks = [Math.min(...iters), Math.max(...iters)];
   }
   const yTicks = [0, 0.25, 0.5, 0.75, 1].map((fraction) => maxScaleMs * fraction);
+  const [activeId, setActiveId] = useState('');
   const wallMedian = median(points.map((point) => point.elapsedMs));
+  const activePoint = points.find((point) => point.id === activeId) ?? null;
   <figure class="m-0 space-y-3">
     <div class="grid gap-2 rounded-lg border border-border bg-muted/20 p-3 sm:grid-cols-3 sm:px-4">
       <div><div class="text-sm font-medium text-foreground/80">Measured samples</div><div class="mt-1 font-mono text-base font-semibold tabular-nums text-foreground">{n}</div></div>
       <div><div class="text-sm font-medium text-foreground/80">Median wall time</div><div class="mt-1 font-mono text-base font-semibold tabular-nums text-foreground">{formatDuration(wallMedian)}</div></div>
       <div><div class="text-sm font-medium text-foreground/80">Fastest → slowest</div><div class="mt-1 font-mono text-base font-semibold tabular-nums text-foreground">{`${formatDuration(minMs)} → ${formatDuration(maxMs)}`}</div></div>
     </div>
-    <div class="overflow-hidden rounded-lg border border-border bg-background/50 p-2 sm:p-3">
-      <svg viewBox={`0 0 ${W} ${H}`} class="h-64 w-full" role="group" aria-label="Run scaling chart. Horizontal axis is iterations on a logarithmic scale; vertical axis is measured wall time. Focus or hover a point for run details.">
+    <div class="overflow-x-auto rounded-lg border border-border bg-background/50 p-2 sm:p-3">
+      <svg viewBox={`0 0 ${W} ${H}`} class="h-auto min-w-[520px] w-full" role="group" aria-label="Run scaling chart. Horizontal axis is iterations on a logarithmic scale; vertical axis is measured wall time. Focus or hover a point for run details.">
         @for (const tick of yTicks; key tick) {
           <>
             <line x1={LEFT} y1={y(tick)} x2={plotRight} y2={y(tick)} class="stroke-border" stroke-width="0.8" stroke-dasharray="3 4" />
@@ -75,19 +94,21 @@ export function ScatterChart(props: { points: ScatterPoint[] }) @{
           </>
         }
         @for (const point of points; key point.id) {
-          <g class="group/point" tabindex="0" role="img" aria-label={`Run ${point.id}, ${point.profile} profile, ${formatRate(point.iterations)} iterations, ${formatDuration(point.elapsedMs)} wall, ${point.cpuMs === null ? 'CPU unavailable' : `${formatDuration(point.cpuMs)} CPU`}, ${point.peakRssBytes === null ? 'peak memory unavailable' : formatMb(point.peakRssBytes)}, ${point.timingAvailable ? 'measured timing' : 'low-resolution timing'}, ${formatTime(point.createdAt)}`}>
+          <g class="group/point" tabindex="0" role="img" onPointerEnter={() => setActiveId(point.id)} onPointerLeave={() => setActiveId('')} onFocus={() => setActiveId(point.id)} onBlur={() => setActiveId('')} aria-label={`Run ${point.id}, ${point.profile} profile, ${formatRate(point.iterations)} iterations, ${formatDuration(point.elapsedMs)} wall, ${point.cpuMs === null ? 'CPU unavailable' : `${formatDuration(point.cpuMs)} CPU`}, ${point.peakRssBytes === null ? 'peak memory unavailable' : formatMb(point.peakRssBytes)}, ${point.timingAvailable ? 'measured timing' : 'low-resolution timing'}, ${formatTime(point.createdAt)}`}>
             <circle cx={x(point.iterations)} cy={y(point.elapsedMs)} r="14" fill="transparent" pointer-events="all" />
-            <circle cx={x(point.iterations)} cy={y(point.elapsedMs)} r="5" class={[PROFILE_DOT[point.profile], 'stroke-background stroke-2 transition-transform group-hover/point:scale-125 group-focus/point:scale-125']} pointer-events="none" />
-            <g data-chart-tooltip={point.id} class="pointer-events-none opacity-0 transition-opacity group-hover/point:opacity-100 group-focus/point:opacity-100">
-              <rect x={Math.min(Math.max(x(point.iterations) - 104, LEFT), plotRight - 208)} y={Math.max(TOP, y(point.elapsedMs) - 98)} width="208" height="88" rx="8" class="fill-card stroke-border" />
-              <text x={Math.min(Math.max(x(point.iterations) - 90, LEFT + 14), plotRight - 194)} y={Math.max(TOP + 17, y(point.elapsedMs) - 79)} class="fill-foreground" font-size="12" font-weight="700">{`Run #${point.id} · ${point.profile}`}</text>
-              <text x={Math.min(Math.max(x(point.iterations) - 90, LEFT + 14), plotRight - 194)} y={Math.max(TOP + 36, y(point.elapsedMs) - 60)} class="fill-muted-foreground" font-size="11">{`${formatTime(point.createdAt)} · ${formatRate(point.iterations)} iterations`}</text>
-              <text x={Math.min(Math.max(x(point.iterations) - 90, LEFT + 14), plotRight - 194)} y={Math.max(TOP + 55, y(point.elapsedMs) - 41)} class="fill-chart-2" font-size="11">{`${formatDuration(point.elapsedMs)} wall · ${point.cpuMs === null ? 'CPU n/a' : `${formatDuration(point.cpuMs)} CPU`}`}</text>
-              <text x={Math.min(Math.max(x(point.iterations) - 90, LEFT + 14), plotRight - 194)} y={Math.max(TOP + 74, y(point.elapsedMs) - 22)} class="fill-muted-foreground" font-size="11">{`${point.peakRssBytes === null ? 'RSS n/a' : formatMb(point.peakRssBytes)} peak · ${point.timingAvailable ? 'measured' : 'low resolution'}`}</text>
-            </g>
+            <circle cx={x(point.iterations)} cy={y(point.elapsedMs)} r="8" class={[PROFILE_DOT[point.profile], 'opacity-35 opacity-0 group-hover/point:opacity-100 group-focus/point:opacity-100']} pointer-events="none" />
+            <circle data-chart-marker={point.id} cx={x(point.iterations)} cy={y(point.elapsedMs)} r="5" class={[PROFILE_DOT[point.profile], 'stroke-background stroke-2']} pointer-events="none" />
           </g>
         }
-        <text x={LEFT + (plotRight - LEFT) / 2} y={H - 7} text-anchor="middle" class="fill-muted-foreground" font-size="11">Iterations · logarithmic scale</text>
+        @if (activePoint) {
+          <g data-chart-tooltip={activePoint.id} class="pointer-events-none">
+            <rect x={tooltipLeft(x(activePoint.iterations))} y={tooltipTop(y(activePoint.elapsedMs))} width={tooltipWidth()} height={TOOLTIP_H} rx="8" class="fill-card stroke-border" />
+            <text x={tooltipLeft(x(activePoint.iterations)) + 14} y={tooltipTop(y(activePoint.elapsedMs)) + 16} class="fill-foreground" fill="var(--foreground)" font-size="12" font-weight="700">{`Run #${activePoint.id} · ${activePoint.profile} · ${formatTime(activePoint.createdAt)}`}</text>
+            <text x={tooltipLeft(x(activePoint.iterations)) + 14} y={tooltipTop(y(activePoint.elapsedMs)) + 36} class="fill-muted-foreground" fill="var(--muted-foreground)" font-size="11">{`${formatRate(activePoint.iterations)} iterations`}</text>
+            <text x={tooltipLeft(x(activePoint.iterations)) + 14} y={tooltipTop(y(activePoint.elapsedMs)) + 56} class="fill-chart-2" fill="var(--chart-2)" font-size="11">{`${formatDuration(activePoint.elapsedMs)} wall · ${activePoint.cpuMs === null ? 'CPU n/a' : `${formatDuration(activePoint.cpuMs)} CPU`}`}</text>
+            <text x={tooltipLeft(x(activePoint.iterations)) + 14} y={tooltipTop(y(activePoint.elapsedMs)) + 76} class="fill-muted-foreground" fill="var(--muted-foreground)" font-size="11">{`Peak RSS ${activePoint.peakRssBytes === null ? 'n/a' : formatMb(activePoint.peakRssBytes)} · ${activePoint.timingAvailable ? 'measured' : 'low resolution'}`}</text>
+          </g>
+        }
         <text x="15" y={plotTop + plotHeight / 2} transform={`rotate(-90 15 ${plotTop + plotHeight / 2})`} text-anchor="middle" class="fill-muted-foreground" font-size="11">Measured wall time</text>
       </svg>
     </div>
