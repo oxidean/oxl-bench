@@ -23,6 +23,10 @@ const QUEUE: &str = "comparison-runs-rust";
 const TOPIC: &str = "comparison-runs-rust";
 const CHILD_TIMEOUT: Duration = Duration::from_secs(120);
 
+// marks attempts left running by a worker restart; ambiguous work is
+// never replayed, queued rows stay reconcilable
+const STALE_RUNNING_ERROR: &str = "worker restarted while attempt was running";
+
 #[derive(Clone)]
 struct App {
     endpoint: String,
@@ -32,6 +36,7 @@ struct App {
     version: String,
     client: reqwest::Client,
     rows: Arc<Mutex<HashMap<String, Record>>>,
+    worker: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -362,13 +367,63 @@ async fn error(status: StatusCode, message: String) -> impl IntoResponse {
 }
 
 async fn health(State(app): State<App>) -> impl IntoResponse {
+    let worker_ready = {
+        let guard = app.worker.lock().await;
+        match &*guard {
+            Some(handle) => !handle.is_finished(),
+            None => false,
+        }
+    };
+    let status = if worker_ready { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
     (
-        StatusCode::OK,
+        status,
         Json(serde_json::json!({
-            "status": "ready", "service": "fullstack-bench",
-            "language": app.language, "build_version": app.version
+            "status": if worker_ready { "ready" } else { "not_ready" }, "service": "fullstack-bench",
+            "language": app.language, "build_version": app.version,
+            "worker_ready": worker_ready
         })),
     )
+}
+
+// fail_stale_running marks durable records left running by a worker
+// restart as terminal failed; it walks every Scan page. Queued rows
+// stay untouched and remain eligible for reconciliation.
+async fn fail_stale_running(app: &App) -> usize {
+    let mut failed = 0usize;
+    let mut start: Option<serde_json::Value> = None;
+    loop {
+        let mut payload = serde_json::json!({"TableName": TABLE});
+        if let Some(key) = &start {
+            payload["ExclusiveStartKey"] = key.clone();
+        }
+        let Ok(page) = ddb(app, "Scan", payload).await else {
+            return failed;
+        };
+        if let Some(items) = page.get("Items").and_then(|v| v.as_array()) {
+            for item in items {
+                let Some(blob) = item.pointer("/record/S").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let Ok(mut record) = serde_json::from_str::<Record>(blob) else {
+                    continue;
+                };
+                if record.state != "running" {
+                    continue;
+                }
+                record.state = "failed".into();
+                record.error = Some(STALE_RUNNING_ERROR.into());
+                record.exit_code = Some(0);
+                record.finished_at = Some(now_ms());
+                if persist(app, &record, false).await.is_ok() {
+                    failed += 1;
+                }
+            }
+        }
+        match page.get("LastEvaluatedKey") {
+            Some(key) if !key.is_null() => start = Some(key.clone()),
+            _ => return failed,
+        }
+    }
 }
 
 async fn create(State(app): State<App>, Json(input): Json<Request>) -> impl IntoResponse {
@@ -709,6 +764,7 @@ async fn main() {
             .build()
             .unwrap(),
         rows: Arc::new(Mutex::new(HashMap::new())),
+        worker: Arc::new(Mutex::new(None)),
     };
     if let Err(error) = initialize(&app).await {
         eprintln!("Floci initialization failed: {error}");
@@ -718,7 +774,28 @@ async fn main() {
         eprintln!("Floci queue setup failed: {error}");
         std::process::exit(1);
     }
-    tokio::spawn(worker(app.clone()));
+    let recovered = fail_stale_running(&app).await;
+    if recovered > 0 {
+        eprintln!("marked {recovered} interrupted comparison attempts failed");
+    }
+    let handle = tokio::spawn(worker(app.clone()));
+    *app.worker.lock().await = Some(handle);
+    // a stopped worker leaves records stuck mid-flight; exiting lets
+    // compose's on-failure restart bring the whole service back
+    let monitor = app.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let done = match &*monitor.worker.lock().await {
+                Some(handle) => handle.is_finished(),
+                None => false,
+            };
+            if done {
+                eprintln!("comparison worker stopped unexpectedly");
+                std::process::exit(1);
+            }
+        }
+    });
     let router = Router::new()
         .route("/api/v1/health", get_route(health))
         .route("/api/v1/benchmarks", get_route(list).post(create))

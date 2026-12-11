@@ -40,6 +40,7 @@ services:
     healthcheck: *floci-health
   bench-oxl:
     profiles: [comparison]
+    restart: on-failure
     build: {context: ., dockerfile: backend/Containerfile.oxl}
     image: fullstack-bench/oxl:local
     cpus: 1.0
@@ -61,6 +62,7 @@ services:
     cgroup: host
   bench-rust:
     profiles: [comparison]
+    restart: on-failure
     build: {context: ./backend/rust, dockerfile: Containerfile}
     image: fullstack-bench/rust:local
     cpus: 1.0
@@ -77,6 +79,7 @@ services:
     cgroup: host
   bench-go:
     profiles: [comparison]
+    restart: on-failure
     build: {context: ./backend/go, dockerfile: Containerfile}
     image: fullstack-bench/go:local
     cpus: 1.0

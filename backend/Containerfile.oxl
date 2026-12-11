@@ -17,9 +17,10 @@ COPY extra ./extra
 RUN /opt/oxl/oxl build backend/main.oxl -o /bench-oxl && /opt/oxl/oxl build backend/target.oxl -o /bench-target
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends time curl ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends time curl ca-certificates bash && rm -rf /var/lib/apt/lists/*
+COPY backend/entrypoint-oxl.sh /entrypoint-oxl.sh
 COPY --from=oxl-toolchain /bench-oxl /bench-oxl
 COPY --from=oxl-toolchain /bench-target /bench-target
 ENV BENCHMARK_TARGET=/bench-target
-ENTRYPOINT ["/bin/sh", "-c", "/bench-oxl worker > /tmp/worker.log 2>&1 & exec /bench-oxl"]
+ENTRYPOINT ["/entrypoint-oxl.sh"]
 USER 65532:65532

@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -26,6 +27,10 @@ const tableName = "comparison-runs-go"
 const queueName = "comparison-runs-go"
 const topicName = "comparison-runs-go"
 const childTimeout = 120 * time.Second
+
+// staleRunningError marks attempts left running by a worker restart;
+// ambiguous work is never replayed, queued rows stay reconcilable.
+const staleRunningError = "worker restarted while attempt was running"
 
 type request struct {
 	RunID  string `json:"run_id"`
@@ -59,7 +64,14 @@ type server struct {
 	version  string
 	mu       sync.Mutex
 	claimed  map[string]bool
+	// worker readiness: started flips once the worker loop runs and
+	// the tick heartbeat must stay fresher than workerTickStale or
+	// health reports the worker gone
+	workerStarted atomic.Bool
+	workerTick    atomic.Int64
 }
+
+const workerTickStale = 5 * time.Second
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$`)
 
@@ -203,7 +215,12 @@ func (s *server) sqs(ctx context.Context, action string, args url.Values) ([]byt
 func (s *server) routes() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("GET /api/v1/health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, map[string]any{"status": "ready", "service": "fullstack-bench", "language": s.language, "build_version": s.version})
+		ready := s.workerReady()
+		status := 200
+		if !ready {
+			status = 503
+		}
+		writeJSON(w, status, map[string]any{"status": map[bool]string{true: "ready", false: "not_ready"}[ready], "service": "fullstack-bench", "language": s.language, "build_version": s.version, "worker_ready": ready})
 	})
 	m.HandleFunc("POST /api/v1/benchmarks", s.create)
 	m.HandleFunc("GET /api/v1/benchmarks", s.list)
@@ -325,7 +342,16 @@ func (s *server) httpWorkload(w http.ResponseWriter, r *http.Request) {
 	sum, _ := workload("http-concurrency", v.Seed, v.Size)
 	writeJSON(w, 200, map[string]string{"checksum": sum})
 }
+func (s *server) workerReady() bool {
+	if !s.workerStarted.Load() {
+		return false
+	}
+	tick := time.UnixMilli(s.workerTick.Load())
+	return time.Since(tick) < workerTickStale
+}
 func (s *server) worker(ctx context.Context) {
+	s.workerStarted.Store(true)
+	s.workerTick.Store(time.Now().UnixMilli())
 	t := time.NewTicker(500 * time.Millisecond)
 	defer t.Stop()
 	for {
@@ -333,6 +359,7 @@ func (s *server) worker(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			s.workerTick.Store(time.Now().UnixMilli())
 			s.receive(ctx)
 			s.reconcile(ctx)
 		}
@@ -395,6 +422,49 @@ func (s *server) reconcile(ctx context.Context) {
 		if json.Unmarshal([]byte(blob), &row) == nil && row.State == "queued" && row.CreatedAt.Before(cut) {
 			s.process(ctx, row.RunID)
 		}
+	}
+}
+
+// failStaleRunning marks durable records left running by a worker
+// restart as terminal failed; it walks every Scan page. Queued rows
+// stay untouched and remain eligible for reconciliation.
+func (s *server) failStaleRunning(ctx context.Context) int {
+	failed := 0
+	start := map[string]map[string]json.RawMessage(nil)
+	for {
+		payload := map[string]any{"TableName": tableName}
+		if start != nil {
+			payload["ExclusiveStartKey"] = start
+		}
+		var row record
+		if json.Unmarshal([]byte(blob), &row) == nil && row.State == "queued" && row.CreatedAt.Before(cut) {
+			s.process(ctx, row.RunID)
+		}
+		if s.ddb(ctx, "Scan", payload, &out) != nil {
+			return failed
+		}
+		for _, itm := range out.Items {
+			var blob string
+			if json.Unmarshal(itm["record"]["S"], &blob) != nil {
+				continue
+			}
+			var row record
+			if json.Unmarshal([]byte(blob), &row) != nil || row.State != "running" {
+				continue
+			}
+			row.State = "failed"
+			row.Error = staleRunningError
+			row.ExitCode = 0
+			finished := time.Now().UTC()
+			row.FinishedAt = &finished
+			if s.save(ctx, row, false) == nil {
+				failed++
+			}
+		}
+		if len(out.LastEvaluatedKey) == 0 {
+			return failed
+		}
+		start = out.LastEvaluatedKey
 	}
 }
 func (s *server) process(ctx context.Context, id string) {
@@ -476,6 +546,9 @@ func (s *server) serve(ctx context.Context) error {
 	defer stop()
 	if e := s.init(ctx); e != nil {
 		return e
+	}
+	if n := s.failStaleRunning(ctx); n > 0 {
+		fmt.Printf("marked %d interrupted comparison attempts failed\n", n)
 	}
 	go s.worker(ctx)
 	server := &http.Server{Addr: "0.0.0.0:8080", Handler: s.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second}

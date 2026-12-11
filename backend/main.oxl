@@ -457,13 +457,81 @@ fn comp_receive(w: ref AwsClients) {
     }
 }
 
-// comp_health_json answers the versioned health probe
+// ---------- worker readiness + restart recovery ----------
+
+fn worker_ready_path() -> str {
+    v := os.getenv("WORKER_READY_FILE")
+    if len(v) > 0 { return v }
+    return "/tmp/worker.ready"
+}
+
+fn worker_pid_path() -> str {
+    v := os.getenv("WORKER_PID_FILE")
+    if len(v) > 0 { return v }
+    return "/tmp/worker.pid"
+}
+
+// worker_live reports whether the supervised worker is up: the
+// entrypoint records the worker pid in the pid file and the worker
+// writes the ready marker after initialization; on Linux a live pid
+// always has /proc/<pid>.
+fn worker_live() -> bool {
+    if !os.exists(worker_ready_path()) { return false }
+    pid_txt := os.readfile_(worker_pid_path())
+    if len(pid_txt) == 0 { return false }
+    return os.exists("/proc/" + strings.trim(pid_txt))
+}
+
+fn stale_running_error() -> str { return "worker restarted while attempt was running" }
+
+// comp_fail_stale_running marks records left running by a worker
+// restart as terminal failed; ambiguous work is never replayed. It
+// runs on backend startup before readiness, draining every GSI page.
+// Queued rows stay untouched and remain eligible for reconciliation.
+fn comp_fail_stale_running(cl: ref dynamodb.Client) -> int {
+    names := mkslice(aws.Pair, 0)
+    names = push(names, aws.Pair{k: "#p", v: "gsi1pk"})
+    vals := am1(":p", dynamodb.av_s("comparison"))
+    start := pk_empty()
+    failed := 0
+    for true {
+        [page, qe] = cl.query(comp_table(), "#p = :p", "list-index", names, vals, 0, false, start)
+        if qe != nil { return failed }
+        i := 0
+        for i < len(page.items) {
+            record := comp_record_from_item(page.items[i])
+            j := json.jparse(record)
+            state_node := comp_jget_last(j, "state")
+            if state_node != nil && state_node.kind == 3 && state_node.s == "running" {
+                updated := comp_updated_record(record, "failed", 0, now_ms(), "", 0, stale_running_error(), 0, 0, 0)
+                if len(updated) > 0 && comp_save(cl, updated) { failed = failed + 1 }
+            }
+            i = i + 1
+        }
+        if !page.has_more { break }
+        start.pairs = page.last_key.pairs
+    }
+    return failed
+}
+
+fn comp_fail_stale_running_scoped() -> int {
+    [cl, e] = dbcl()
+    if e != nil { return 0 }
+    return comp_fail_stale_running(cl)
+}
+
+// comp_health_json answers the versioned health probe. worker_ready
+// reflects the supervised worker's marker + liveness; the /api/v1/health
+// route reports 503 until the worker is ready.
 fn comp_health_json() -> str {
     r := json.jobj()
-    json.jadd(r, "status", json.jstr("ready"))
+    status := "ready"
+    if !worker_live() { status = "not_ready" }
+    json.jadd(r, "status", json.jstr(status))
     json.jadd(r, "service", json.jstr("fullstack-bench"))
     json.jadd(r, "language", json.jstr(comp_language()))
     json.jadd(r, "build_version", json.jstr(comp_version()))
+    json.jadd(r, "worker_ready", json.jbool(worker_live()))
     return json.tojson(r)
 }
 
@@ -1060,7 +1128,9 @@ fn (a App) route(method: str, raw_path: str, body: str) -> http.Resp {
     }
     // ---------- versioned comparison API ----------
     if method == "GET" && path == "/api/v1/health" {
-        return http.Resp{status: 200, body: comp_health_json(), ctype: "application/json; charset=utf-8"}
+        status := 200
+        if !worker_live() { status = 503 }
+        return http.Resp{status: status, body: comp_health_json(), ctype: "application/json; charset=utf-8"}
     }
     if path == "/api/v1/benchmarks" && method == "POST" {
         payload := json.jparse(body)
@@ -1137,6 +1207,9 @@ fn worker_loop() {
     if qe2 != nil { println("worker: queue url failed"); exit(1) }
     w.queue_url = qurl
     println("worker: consuming " + w.queue_url)
+    // readiness comes last: the marker tells the supervisor and the
+    // health probe the worker is consuming
+    if os.writefile_(worker_ready_path(), "ready") < 0 { println("worker: ready marker failed"); exit(1) }
     for true {
         // publish runs the API inserted, then dispatch via SNS → SQS
         send_pending(w)
@@ -1171,6 +1244,8 @@ fn main() {
     if !ddb_ok { println("api: ddb unavailable"); exit(1) }
     comp_ok := comp_init_table()
     if !comp_ok { println("api: comparison table unavailable"); exit(1) }
+    stale := comp_fail_stale_running_scoped()
+    if stale > 0 { println("api: marked " + itoa(stale) + " interrupted comparison attempts failed") }
     println("api: listening on 0.0.0.0:8080")
     http.serve(8080, App{})
 }
