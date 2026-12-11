@@ -56,7 +56,7 @@ fn comp_language() -> str { return "oxl" }
 fn comp_version() -> str {
     v := os.getenv("BENCHMARK_VERSION")
     if len(v) > 0 { return v }
-    return "0.33.6"
+    return "0.34.1"
 }
 
 fn comp_max_size(case_id: str) -> int {

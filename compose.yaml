@@ -48,7 +48,7 @@ services:
     read_only: true
     tmpfs: ["/tmp:rw,noexec,nosuid,size=64m"]
     user: "65532:65532"
-    environment: {FLOCI_ENDPOINT: http://floci-oxl:4566, BENCHMARK_LANGUAGE: oxl, BENCHMARK_VERSION: "0.33.6", AWS_ACCESS_KEY_ID: test, AWS_SECRET_ACCESS_KEY: test, AWS_DEFAULT_REGION: us-east-1}
+    environment: {FLOCI_ENDPOINT: http://floci-oxl:4566, BENCHMARK_LANGUAGE: oxl, BENCHMARK_VERSION: "0.34.1", AWS_ACCESS_KEY_ID: test, AWS_SECRET_ACCESS_KEY: test, AWS_DEFAULT_REGION: us-east-1}
     depends_on: {floci-oxl: {condition: service_healthy}}
     networks: [comparison-oxl]
     healthcheck: &service-health
