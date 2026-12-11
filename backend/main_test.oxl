@@ -237,6 +237,38 @@ fn test_comp_jget_last_duplicate_fixture() {
     testing.expect(cs != nil && cs.s == "completed", "canonical state terminal")
 }
 
+fn test_comp_page_walk_selects_late_queued_row() {
+    // page-walk simulation: early pages hold terminal rows, a later
+    // page holds a stale queued row; the walk must select it exactly
+    // once and never re-select terminal rows
+    page1 := mkslice(str, 2)
+    page1[0] = "{\"run_id\":\"018f0000-0000-7000-8000-00000000000a\",\"state\":\"completed\",\"checksum\":\"x\"}"
+    page1[1] = "{\"run_id\":\"018f0000-0000-7000-8000-00000000000b\",\"state\":\"failed\",\"error\":\"benchmark failed\"}"
+    page2 := mkslice(str, 2)
+    page2[0] = "{\"run_id\":\"018f0000-0000-7000-8000-00000000000c\",\"state\":\"queued\"}"
+    page2[1] = "{\"run_id\":\"018f0000-0000-7000-8000-00000000000d\",\"state\":\"completed\",\"checksum\":\"y\"}"
+    pages := mkslice([]str, 2)
+    pages[0] = page1
+    pages[1] = page2
+    seen := mkslice(str, 0)
+    p := 0
+    for p < len(pages) {
+        i := 0
+        for i < len(pages[p]) {
+            id := comp_queued_run_id(pages[p][i])
+            if len(id) > 0 { seen = push(seen, id) }
+            i = i + 1
+        }
+        p = p + 1
+    }
+    testing.expect(len(seen) == 1, "exactly one queued row selected")
+    testing.expect(len(seen) == 1 && seen[0] == "018f0000-0000-7000-8000-00000000000c", "late queued row selected")
+    // a duplicate-key record whose last state is terminal is never selected
+    dup := "{\"run_id\":\"018f0000-0000-7000-8000-00000000000e\",\"state\":\"queued\",\"state\":\"completed\"}"
+    testing.expect(len(comp_queued_run_id(dup)) == 0, "duplicate-key terminal row not re-executed")
+}
+
+
 fn main() {
     test_row_field()
     test_valid_run_id()
@@ -250,5 +282,5 @@ fn main() {
     test_run_request_validation()
     test_comp_updated_record_transitions()
     test_comp_jget_last_duplicate_fixture()
+    test_comp_page_walk_selects_late_queued_row()
     println("backend tests: all passed")
-}

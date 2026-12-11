@@ -168,15 +168,21 @@ fn comp_list() -> str {
     names := mkslice(aws.Pair, 0)
     names = push(names, aws.Pair{k: "#p", v: "gsi1pk"})
     vals := am1(":p", dynamodb.av_s("comparison"))
-    empty := pk_empty()
-    [page, qe] = cl.query(comp_table(), "#p = :p", "list-index", names, vals, 500, false, empty)
-    if qe != nil { return "" }
+    // Every page is drained, newest-first: terminal rows stay in the
+    // GSI, so a single bounded page can hide later rows entirely.
+    start := pk_empty()
     arr := json.jarrb()
-    i := 0
-    for i < len(page.items) {
-        r := json.jparse(comp_record_from_item(page.items[i]))
-        if r.kind == 4 { json.jarrb_add(arr, r) }
-        i = i + 1
+    for true {
+        [page, qe] = cl.query(comp_table(), "#p = :p", "list-index", names, vals, 0, false, start)
+        if qe != nil { return "" }
+        i := 0
+        for i < len(page.items) {
+            r := json.jparse(comp_record_from_item(page.items[i]))
+            if r.kind == 4 { json.jarrb_add(arr, r) }
+            i = i + 1
+        }
+        if !page.has_more { break }
+        start.pairs = page.last_key.pairs
     }
     out := json.jobj()
     json.jadd(out, "benchmarks", json.jarrb_arr(arr))
@@ -399,6 +405,18 @@ fn comp_parse_metrics(stderr: str) -> CompMetrics {
 }
 
 
+// comp_queued_run_id returns the run id when the record's LAST state is
+// still queued (eligible for execution), or "". Terminal and running
+// rows never re-execute, including historical duplicate-key records.
+fn comp_queued_run_id(record: str) -> str {
+    j := json.jparse(record)
+    if j.kind != 4 { return "" }
+    state_node := comp_jget_last(j, "state")
+    id_node := json.jget(j, "run_id")
+    if state_node != nil && state_node.kind == 3 && state_node.s == "queued" && id_node != nil && id_node.kind == 3 { return id_node.s }
+    return ""
+}
+
 // comp_reconcile re-dispatches comparison runs stuck queued > 10 s
 // (Floci's SNS→SQS fan-out silently drops messages)
 fn comp_reconcile(w: ref AwsClients) {
@@ -407,21 +425,21 @@ fn comp_reconcile(w: ref AwsClients) {
     names = push(names, aws.Pair{k: "#p", v: "gsi1pk"})
     vals := am1(":p", dynamodb.av_s("comparison"))
     vals.pairs = push(vals.pairs, dynamodb.AttrPair{key: ":c", val: dynamodb.av_n(cutoff)})
-    empty := pk_empty()
     // list-index keys are (gsi1pk, created_at); state is checked
-    // client-side since it is not a key attribute of this index
-    [page, qe] = w.ddb.query(comp_table(), "#p = :p AND created_at < :c", "list-index", names, vals, 25, false, empty)
-    if qe != nil { return }
-    i := 0
-    for i < len(page.items) {
-        item := page.items[i]
-        record := json.jparse(comp_record_from_item(item))
-        if record.kind == 4 {
-            state_node := comp_jget_last(record, "state")
-            id_node := json.jget(record, "run_id")
-            if state_node != nil && state_node.kind == 3 && state_node.s == "queued" && id_node != nil && id_node.kind == 3 { comp_process(w, id_node.s) }
+    // client-side since it is not a key attribute of this index.
+    // Every page is drained: terminal rows stay in the GSI, so a
+    // single 25-row page can hide a later queued row behind them.
+    start := pk_empty()
+    for true {
+        [page, qe] = w.ddb.query(comp_table(), "#p = :p AND created_at < :c", "list-index", names, vals, 25, false, start)
+        if qe != nil { return }
+        i := 0
+        for i < len(page.items) {
+            id := comp_queued_run_id(comp_record_from_item(page.items[i]))
+            if len(id) > 0 { comp_process(w, id) }
+            i = i + 1
         }
-        i = i + 1
+        start.pairs = page.last_key.pairs
     }
 }
 
