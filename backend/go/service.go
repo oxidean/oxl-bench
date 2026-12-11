@@ -436,9 +436,9 @@ func (s *server) failStaleRunning(ctx context.Context) int {
 		if start != nil {
 			payload["ExclusiveStartKey"] = start
 		}
-		var row record
-		if json.Unmarshal([]byte(blob), &row) == nil && row.State == "queued" && row.CreatedAt.Before(cut) {
-			s.process(ctx, row.RunID)
+		var out struct {
+			Items            []map[string]map[string]json.RawMessage `json:"Items"`
+			LastEvaluatedKey map[string]map[string]json.RawMessage   `json:"LastEvaluatedKey"`
 		}
 		if s.ddb(ctx, "Scan", payload, &out) != nil {
 			return failed
