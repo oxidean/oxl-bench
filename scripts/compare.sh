@@ -2,7 +2,7 @@
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
-ENGINE=${CONTAINER_ENGINE:-podman}
+ENGINE=${CONTAINER_ENGINE:-docker}
 usage(){ echo "usage: $0 up|run|status|cancel|report|down [--case CASE --repetitions 1..10 --warmup 0..10 --seed N]" >&2; exit 2; }
 compose(){ "$ENGINE" compose --profile comparison "$@"; }
 service_id(){
@@ -15,15 +15,29 @@ service_id(){
 # memory.peak deltas to that container instead of the whole machine.
 cgroup_root(){
   id=$(service_id "$1")
-  if [ "$ENGINE" = podman ]; then
+  # the compose provider may talk to either runtime: pick the cgroup template
+  # by checking which runtime actually owns the container
+  if podman ps -q --no-trunc --filter "id=$id" 2>/dev/null | grep -q .; then
     echo "machine.slice/libpod-$id.scope/container"
   else
     echo "system.slice/docker-$id.scope"
   fi
 }
 command=${1:-}; [ -n "$command" ] || usage; shift
+write_roots_env(){
+  mkdir -p .local/comparisons
+  {
+    echo "COMPARISON_CGROUP_ROOT_OXL=/sys/fs/cgroup/$(cgroup_root bench-oxl)"
+    echo "COMPARISON_CGROUP_ROOT_RUST=/sys/fs/cgroup/$(cgroup_root bench-rust)"
+    echo "COMPARISON_CGROUP_ROOT_GO=/sys/fs/cgroup/$(cgroup_root bench-go)"
+    echo "COMPARISON_CODE_REVISION=$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+  } > .local/comparisons/cgroup-roots.env
+}
 case "$command" in
-  up) compose up -d floci-oxl floci-rust floci-go bench-oxl bench-rust bench-go comparison-runner ;;
+  up)
+    compose up -d floci-oxl floci-rust floci-go bench-oxl bench-rust bench-go comparison-runner
+    write_roots_env
+    ;;
   run)
     case_id=""; repetitions=10; warmup=1; seed=42
     while [ "$#" -gt 0 ]; do
@@ -35,13 +49,7 @@ case "$command" in
         *) usage ;;
       esac
     done
-    mkdir -p .local/comparisons
-    {
-      echo "COMPARISON_CGROUP_ROOT_OXL=/sys/fs/cgroup/$(cgroup_root bench-oxl)"
-      echo "COMPARISON_CGROUP_ROOT_RUST=/sys/fs/cgroup/$(cgroup_root bench-rust)"
-      echo "COMPARISON_CGROUP_ROOT_GO=/sys/fs/cgroup/$(cgroup_root bench-go)"
-      echo "COMPARISON_CODE_REVISION=$(git rev-parse HEAD 2>/dev/null || echo unknown)"
-    } > .local/comparisons/cgroup-roots.env
+    write_roots_env
     if [ -n "$case_id" ]; then run_args="--case $case_id"; fi
     compose exec -T comparison-runner /benchmark run $run_args --repetitions "$repetitions" --warmup "$warmup" --seed "$seed"
     ;;

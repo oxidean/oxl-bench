@@ -23,9 +23,10 @@ whole machine), validates cross-language checksum parity, and writes JSONL +
 summary files under `.local/comparisons/`. It exposes the browser-facing
 control API on port 8090.
 
-`scripts/compare.sh` uses `podman compose` by default; set
-`CONTAINER_ENGINE=docker` to run the same stack with Docker (as the manual
-GitHub Actions workflow does). `./scripts/compare.sh report` prints a Markdown
+`scripts/compare.sh` uses `docker compose` by default; set
+`CONTAINER_ENGINE=podman` to route through Podman (the script detects which
+runtime owns the containers when it resolves their cgroup paths).
+`./scripts/compare.sh report` prints a Markdown
 summary (medians, spreads, checksum parity, failures) of the latest comparison.
 
 ### Behavior corpus
