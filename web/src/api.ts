@@ -59,7 +59,7 @@ export async function resetRuns(): Promise<void> {
 export type ComparisonLanguage = 'oxl' | 'rust' | 'go';
 export type ComparisonCaseId = 'integer-chain' | 'allocation-scan' | 'json-roundtrip' | 'http-concurrency' | 'queue-storage-e2e';
 export type ComparisonState = 'queued' | 'running' | 'completed' | 'cancelled' | 'failed';
-export type ComparisonAttemptState = 'completed' | 'checksum_mismatch' | 'infrastructure_failed';
+export type ComparisonAttemptState = 'queued' | 'completed' | 'checksum_mismatch' | 'infrastructure_failed';
 
 // list coerces Go nil-slice JSON (`null`) into an empty array; the Go
 // backends marshal absent slices as null, which crashes array consumers.
@@ -172,4 +172,13 @@ export function getComparison(id: string): Promise<ComparisonDetail> {
 
 export async function cancelComparison(id: string): Promise<void> {
   await request<{ status: string }>(`/api/v1/comparisons/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: '{}' });
+}
+
+export async function getLatestComparison(): Promise<ComparisonDetail | null> {
+  try {
+    return await request<ComparisonDetail>('/api/v1/comparisons/latest').then(normalizeDetail);
+  } catch (cause) {
+    if (cause instanceof Error && /not found/i.test(cause.message)) return null;
+    throw cause;
+  }
 }

@@ -8,7 +8,7 @@ import { KpiCards } from '../src/components/KpiCards.tsrx';
 import { RunDetail } from '../src/components/RunDetail.tsrx';
 import { StatusBadge } from '../src/components/StatusBadge.tsrx';
 import { ComparisonTable } from '../src/components/ComparisonPanel.tsrx';
-import type { ComparisonDetail } from '../src/api';
+import type { ComparisonAttempt, ComparisonDetail } from '../src/api';
 import { TrendChart } from '../src/components/TrendChart.tsrx';
 import { ScatterChart } from '../src/components/ScatterChart.tsrx';
 import { summarize } from '../src/lib/stats';
@@ -114,6 +114,37 @@ test('comparison table snapshot renders an in-flight manifest with zero attempts
 test('comparison table reports incomplete when a finished manifest misses samples', () => {
   const view = snapshot(ComparisonTable, { comparison: { ...runningComparison, status: 'completed', current_case_id: null, current_repetition: null, current_language: null } });
   expect(view.container.textContent).toContain('Comparison incomplete');
+});
+
+function attempt(overrides: Partial<ComparisonAttempt>): ComparisonAttempt {
+  return {
+    run_id: 'a1', case_id: 'integer-chain', language: 'oxl', repetition: 1, order: 0, state: 'queued',
+    seed: 42, size: 10_000_000, checksum: null, expected_checksum: null, started_at: null, finished_at: null,
+    error: null, service_cpu_usec: null, service_peak_rss_bytes: null, child_elapsed_ns: null,
+    child_cpu_usec: null, child_peak_rss_bytes: null, queue_latency_ns: null,
+    completed_requests: null, failed_requests: null, ...overrides,
+  };
+}
+
+test('comparison rows count queued attempts as pending, not failed', () => {
+  const mixed: ComparisonDetail = {
+    ...runningComparison,
+    completed_attempts: 3,
+    attempts: [
+      attempt({ run_id: 'ok-1', state: 'completed', checksum: '12345678901' }),
+      attempt({ run_id: 'ok-2', language: 'rust', state: 'completed', checksum: '12345678901' }),
+      attempt({ run_id: 'bad-1', language: 'go', state: 'infrastructure_failed', error: 'workload exceeded 120 seconds' }),
+      attempt({ run_id: 'pend-1', language: 'go', state: 'queued' }),
+      attempt({ run_id: 'pend-2', language: 'rust', state: 'queued' }),
+    ],
+  };
+  const view = snapshot(ComparisonTable, { comparison: mixed });
+  expect(view.container.innerHTML).toMatchSnapshot();
+  expect(view.container.textContent).toContain('1 pending · 1 failed');
+  expect(view.container.textContent).toContain('1 pending · 0 failed');
+  expect(view.container.textContent).toContain('0 pending · 0 failed');
+  expect(view.container.textContent).toContain('Pending');
+  expect(view.container.textContent).toContain('3 of 5 settled');
 });
 
 test('status badge renders every user-visible status label', () => {

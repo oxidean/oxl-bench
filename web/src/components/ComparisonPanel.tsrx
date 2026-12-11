@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'octane';
-import { cancelComparison, getComparison, startComparison, type ComparisonAttempt, type ComparisonCaseId, type ComparisonDetail, type ComparisonLanguage } from '../api';
+import { cancelComparison, getComparison, getLatestComparison, startComparison, type ComparisonAttempt, type ComparisonCaseId, type ComparisonDetail, type ComparisonLanguage } from '../api';
 
 const CASES: { id: ComparisonCaseId; label: string; measure: string }[] = [
   { id: 'integer-chain', label: 'Integer chain', measure: 'child elapsed · ns' },
@@ -27,6 +27,10 @@ function format(value: number | null, unit: string): string {
 
 function validRows(rows: ComparisonAttempt[]): ComparisonAttempt[] {
   return rows.filter((row) => row.state === 'completed' && row.checksum !== null);
+}
+
+function settledAttempts(comparison: ComparisonDetail): ComparisonAttempt[] {
+  return comparison.attempts.filter((row) => row.state !== 'queued');
 }
 
 function MetricSummary(props: { rows: ComparisonAttempt[]; metric: Metric; unit: string }) @{
@@ -68,7 +72,7 @@ export function ComparisonTable(props: { comparison: ComparisonDetail }) @{
               </thead>
               <tbody>
                 @for (const language of LANGUAGES; key language) {
-                  <ComparisonRow comparison={props.comparison} caseId={benchmarkCase.id} language={language} />
+                  <ComparisonRow comparison={props.comparison} caseId={benchmarkCase.id} language={language} inProgress={inProgress} />
                 }
               </tbody>
             </table>
@@ -77,9 +81,9 @@ export function ComparisonTable(props: { comparison: ComparisonDetail }) @{
       }
     </div>
     <details class="rounded-xl border border-border bg-card p-4">
-      <summary class="cursor-pointer font-semibold text-foreground focus-visible:outline-2 focus-visible:outline-ring">Attempt details</summary>
+      <summary class="cursor-pointer font-semibold text-foreground focus-visible:outline-2 focus-visible:outline-ring">{`Attempt details (${settledAttempts(props.comparison).length} of ${props.comparison.attempts.length} settled)`}</summary>
       <ul class="mt-3 space-y-2">
-        @for (const attempt of props.comparison.attempts; key attempt.run_id) {
+        @for (const attempt of settledAttempts(props.comparison); key attempt.run_id) {
           <li class="grid gap-1 rounded-md border border-border bg-background/50 px-3 py-2 text-xs sm:grid-cols-[1fr_auto]">
             <span class="font-mono text-foreground">{`${attempt.case_id} · ${LANGUAGE_LABEL[attempt.language]} · round ${attempt.repetition} · ${attempt.state}`}</span>
             <span class={attempt.error ? 'text-warning' : 'text-muted-foreground'}>{attempt.error ?? attempt.checksum ?? 'No checksum'}</span>
@@ -90,15 +94,18 @@ export function ComparisonTable(props: { comparison: ComparisonDetail }) @{
   </div>
 }
 
-function ComparisonRow(props: { comparison: ComparisonDetail; caseId: ComparisonCaseId; language: ComparisonLanguage }) @{
+function ComparisonRow(props: { comparison: ComparisonDetail; caseId: ComparisonCaseId; language: ComparisonLanguage; inProgress: boolean }) @{
   const rows = props.comparison.attempts.filter((attempt) => attempt.case_id === props.caseId && attempt.language === props.language);
   const valid = validRows(rows);
-  const failed = rows.filter((row) => row.state !== 'completed' || row.checksum === null).length;
+  const failed = rows.filter((row) => row.state === 'infrastructure_failed' || row.state === 'checksum_mismatch').length;
+  const pending = rows.length - valid.length - failed;
   const checksums = new Set(valid.map((row) => row.checksum));
   const allValidForCase = validRows(props.comparison.attempts.filter((attempt) => attempt.case_id === props.caseId));
   const expected = new Set(allValidForCase.map((row) => row.expected_checksum ?? row.checksum));
   const parityMismatch = checksums.size > 0 && (expected.size > 1 || allValidForCase.some((row) => row.expected_checksum !== null && row.checksum !== row.expected_checksum));
   const complete = valid.length === 10 && checksums.size === 1 && expected.size === 1 && !parityMismatch;
+  const status = complete ? 'Agree' : parityMismatch ? 'Mismatch' : props.inProgress ? 'Pending' : 'Incomplete';
+  const statusClass = complete ? 'font-semibold text-success' : parityMismatch ? 'font-semibold text-destructive' : props.inProgress ? 'font-semibold text-muted-foreground' : 'font-semibold text-warning';
   const metric: Metric = props.caseId === 'http-concurrency' ? 'service_cpu_usec' : props.caseId === 'queue-storage-e2e' ? 'queue_latency_ns' : 'child_elapsed_ns';
   const unit = metric === 'service_cpu_usec' ? 'µs' : 'ns';
   <tr class="border-t border-border align-top">
@@ -107,9 +114,9 @@ function ComparisonRow(props: { comparison: ComparisonDetail; caseId: Comparison
     <td class="px-4 py-3"><MetricSummary rows={valid} metric="service_cpu_usec" unit="µs" /><span class="mt-1 block text-xs text-muted-foreground">{`Container peak: ${format(median(valid.map((row) => row.service_peak_rss_bytes).filter((value): value is number => value !== null)), 'bytes')}`}</span></td>
     <td class="px-4 py-3"><MetricSummary rows={valid} metric={metric} unit={unit} />{props.caseId !== 'queue-storage-e2e' ? <span class="mt-1 block text-xs text-muted-foreground">{`Child peak RSS: ${format(median(valid.map((row) => row.child_peak_rss_bytes).filter((value): value is number => value !== null)), 'bytes')}`}</span> : null}</td>
     <td class="px-4 py-3 text-xs">
-      <span class={complete ? 'font-semibold text-success' : parityMismatch ? 'font-semibold text-destructive' : 'font-semibold text-warning'}>{complete ? 'Agree' : parityMismatch ? 'Mismatch' : 'Incomplete'}</span>
+      <span class={statusClass}>{status}</span>
       <span class="mt-1 block max-w-40 break-all font-mono text-muted-foreground">{[...checksums][0] ?? '—'}</span>
-      <span class="mt-1 block text-muted-foreground">{`${Math.max(0, 10 - valid.length)} missing · ${failed} failed`}</span>
+      <span class="mt-1 block text-muted-foreground">{`${pending} pending · ${failed} failed`}</span>
     </td>
   </tr>
 }
@@ -131,6 +138,23 @@ export function ComparisonPanel() @{
       setError(cause instanceof Error ? cause.message : 'Comparison status could not be loaded.');
     }
   }
+
+  useEffect(() => {
+    let mounted = true;
+    const adopt = async () => {
+      try {
+        const latest = await getLatestComparison();
+        if (mounted && latest && (latest.status === 'queued' || latest.status === 'running')) {
+          setComparisonId(latest.id);
+          setComparison(latest);
+        }
+      } catch {
+        // runner unreachable: keep the empty state
+      }
+    };
+    void adopt();
+    return () => { mounted = false; };
+  }, []);
 
   useEffect(() => {
     if (!comparisonId) return;
