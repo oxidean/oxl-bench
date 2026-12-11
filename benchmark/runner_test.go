@@ -130,3 +130,64 @@ func TestMedianAndSpread(t *testing.T) {
 		t.Fatalf("spread=%d..%d", min, max)
 	}
 }
+func trioManifest(checksums map[Language]string) *Manifest {
+	m := &Manifest{Attempts: []Attempt{}}
+	for _, l := range languages {
+		m.Attempts = append(m.Attempts, Attempt{RunID: string(l), CaseID: "integer-chain", Language: l, Repetition: 1, Seed: 42, Size: 1000, State: "completed", Checksum: checksums[l]})
+	}
+	return m
+}
+func TestCompareTrioAgreement(t *testing.T) {
+	same := map[Language]string{Oxl: "c1", Rust: "c1", Go: "c1"}
+	m := trioManifest(same)
+	for i := range m.Attempts {
+		compareTrio(m, &m.Attempts[i])
+	}
+	for _, a := range m.Attempts {
+		if a.State != "completed" || a.ExpectedChecksum != "c1" {
+			t.Fatalf("agreeing trio row %s state=%s expected=%q", a.Language, a.State, a.ExpectedChecksum)
+		}
+	}
+}
+func TestCompareTrioMajorityMismatch(t *testing.T) {
+	m := trioManifest(map[Language]string{Oxl: "c1", Rust: "c1", Go: "cX"})
+	for i := range m.Attempts {
+		compareTrio(m, &m.Attempts[i])
+	}
+	for _, a := range m.Attempts {
+		if a.Language == Go {
+			if a.State != "checksum_mismatch" || a.ExpectedChecksum != "c1" || a.Checksum != "cX" {
+				t.Fatalf("odd row state=%s expected=%q actual=%q", a.State, a.ExpectedChecksum, a.Checksum)
+			}
+		} else if a.State != "completed" || a.ExpectedChecksum != "c1" {
+			t.Fatalf("majority row %s state=%s expected=%q", a.Language, a.State, a.ExpectedChecksum)
+		}
+	}
+}
+func TestCompareTrioAllDistinct(t *testing.T) {
+	m := trioManifest(map[Language]string{Oxl: "c1", Rust: "c2", Go: "c3"})
+	for i := range m.Attempts {
+		compareTrio(m, &m.Attempts[i])
+	}
+	for _, a := range m.Attempts {
+		if a.State != "checksum_mismatch" || a.ExpectedChecksum != "c1" {
+			t.Fatalf("row %s state=%s expected=%q", a.Language, a.State, a.ExpectedChecksum)
+		}
+	}
+}
+func TestCompareTrioWaitsForAllTerminal(t *testing.T) {
+	m := trioManifest(map[Language]string{Oxl: "c1", Rust: "c1", Go: "c1"})
+	m.Attempts[2].State = "queued"
+	compareTrio(m, &m.Attempts[0])
+	if m.Attempts[0].ExpectedChecksum != "" {
+		t.Fatal("incomplete trio compared")
+	}
+}
+func TestFinalizeAttemptQueued(t *testing.T) {
+	m := &Manifest{}
+	a := &Attempt{State: "queued"}
+	finalizeAttempt(m, a)
+	if a.State != "infrastructure_failed" || a.Error == "" || a.FinishedAt.IsZero() || m.CompletedAttempts != 1 {
+		t.Fatalf("queued finalization state=%s error=%q finished=%v count=%d", a.State, a.Error, a.FinishedAt, m.CompletedAttempts)
+	}
+}

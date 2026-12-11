@@ -58,8 +58,9 @@ export async function resetRuns(): Promise<void> {
 }
 export type ComparisonLanguage = 'oxl' | 'rust' | 'go';
 export type ComparisonCaseId = 'integer-chain' | 'allocation-scan' | 'json-roundtrip' | 'http-concurrency' | 'queue-storage-e2e';
-export type ComparisonState = 'queued' | 'running' | 'completed' | 'cancelled' | 'failed';
-export type ComparisonAttemptState = 'queued' | 'completed' | 'checksum_mismatch' | 'infrastructure_failed';
+export type ComparisonState = 'queued' | 'running' | 'cancelling' | 'completed' | 'cancelled' | 'failed';
+export type ComparisonPhase = 'warmup' | 'measurement';
+export type ComparisonAttemptState = 'queued' | 'running' | 'completed' | 'checksum_mismatch' | 'infrastructure_failed' | 'cancelled';
 
 // list coerces Go nil-slice JSON (`null`) into an empty array; the Go
 // backends marshal absent slices as null, which crashes array consumers.
@@ -91,6 +92,7 @@ export interface ComparisonAttempt {
   error: string | null;
   service_cpu_usec: number | null;
   service_peak_rss_bytes: number | null;
+  service_oom_kill_delta: number | null;
   child_elapsed_ns: number | null;
   child_cpu_usec: number | null;
   child_peak_rss_bytes: number | null;
@@ -110,6 +112,9 @@ export interface ComparisonProgress {
   id: string;
   status: ComparisonState;
   requested_repetitions: number;
+  current_phase: ComparisonPhase | null;
+  warmup_attempts_completed: number;
+  warmup_attempts_failed: number;
   total_attempts: number;
   completed_attempts: number;
   current_case_id: ComparisonCaseId | null;

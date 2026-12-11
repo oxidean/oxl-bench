@@ -107,7 +107,7 @@ test('comparison table snapshot renders an in-flight manifest with zero attempts
   expect(view.container.innerHTML).toMatchSnapshot();
   expect(view.container.textContent).toContain('Comparison running · 0 of 150 attempts');
   expect(view.container.textContent).toContain('0 / 10');
-  expect(view.container.textContent).toContain('Checksum parity is judged once');
+  expect(view.container.textContent).toContain('Running: parity is judged once');
   expect(view.container.textContent).not.toContain('Comparison incomplete');
 });
 

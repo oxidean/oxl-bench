@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -43,6 +44,7 @@ var cases = []Case{{"integer-chain", "Integer chain", 10_000_000, 100_000_000}, 
 type Resource struct {
 	ServiceCPUUsec      *uint64 `json:"service_cpu_usec"`
 	ServicePeakRSSBytes *uint64 `json:"service_peak_rss_bytes"`
+	ServiceOOMKillDelta *uint64 `json:"service_oom_kill_delta,omitempty"`
 	ChildElapsedNS      *uint64 `json:"child_elapsed_ns"`
 	ChildCPUUsec        *uint64 `json:"child_cpu_usec"`
 	ChildPeakRSSBytes   *uint64 `json:"child_peak_rss_bytes"`
@@ -67,35 +69,38 @@ type Attempt struct {
 	Resource
 }
 type Manifest struct {
-	ID                   string              `json:"id"`
-	Status               string              `json:"status"`
-	RequestedRepetitions int                 `json:"requested_repetitions"`
-	WarmupRepetitions    int                 `json:"warmup_repetitions,omitempty"`
-	TotalAttempts        int                 `json:"total_attempts"`
-	CompletedAttempts    int                 `json:"completed_attempts"`
-	CurrentCaseID        string              `json:"current_case_id,omitempty"`
-	CurrentRepetition    int                 `json:"current_repetition,omitempty"`
-	CurrentLanguage      Language            `json:"current_language,omitempty"`
-	ExecutionOrder       []Language          `json:"execution_order"`
-	Cases                []Case              `json:"cases"`
-	Attempts             []Attempt           `json:"attempts"`
-	CreatedAt            time.Time           `json:"created_at"`
-	FinishedAt           *time.Time          `json:"finished_at,omitempty"`
-	Error                string              `json:"error,omitempty"`
-	CodeRevision         string              `json:"code_revision"`
-	OS                   string              `json:"os"`
-	Architecture         string              `json:"architecture"`
-	Hostname             string              `json:"hostname"`
-	ConfigHash           string              `json:"config_hash"`
-	PodmanVersion        string              `json:"podman_version"`
-	PodmanMachine        string              `json:"podman_machine"`
-	CPUModel             string              `json:"cpu_model"`
-	CPUCount             int                 `json:"cpu_count"`
-	MemoryBytes          uint64              `json:"memory_bytes"`
-	CgroupScope          map[Language]string `json:"cgroup_scope,omitempty"`
-	PeakResetSupported   *bool               `json:"peak_reset_supported,omitempty"`
-	Toolchains           map[Language]string `json:"toolchains"`
-	ServiceURLs          map[Language]string `json:"-"`
+	ID                      string              `json:"id"`
+	Status                  string              `json:"status"`
+	RequestedRepetitions    int                 `json:"requested_repetitions"`
+	WarmupRepetitions       int                 `json:"warmup_repetitions,omitempty"`
+	CurrentPhase            string              `json:"current_phase,omitempty"`
+	WarmupAttemptsCompleted int                 `json:"warmup_attempts_completed,omitempty"`
+	WarmupAttemptsFailed    int                 `json:"warmup_attempts_failed,omitempty"`
+	TotalAttempts           int                 `json:"total_attempts"`
+	CompletedAttempts       int                 `json:"completed_attempts"`
+	CurrentCaseID           string              `json:"current_case_id,omitempty"`
+	CurrentRepetition       int                 `json:"current_repetition,omitempty"`
+	CurrentLanguage         Language            `json:"current_language,omitempty"`
+	ExecutionOrder          []Language          `json:"execution_order"`
+	Cases                   []Case              `json:"cases"`
+	Attempts                []Attempt           `json:"attempts"`
+	CreatedAt               time.Time           `json:"created_at"`
+	FinishedAt              *time.Time          `json:"finished_at,omitempty"`
+	Error                   string              `json:"error,omitempty"`
+	CodeRevision            string              `json:"code_revision"`
+	OS                      string              `json:"os"`
+	Architecture            string              `json:"architecture"`
+	Hostname                string              `json:"hostname"`
+	ConfigHash              string              `json:"config_hash"`
+	PodmanVersion           string              `json:"podman_version"`
+	PodmanMachine           string              `json:"podman_machine"`
+	CPUModel                string              `json:"cpu_model"`
+	CPUCount                int                 `json:"cpu_count"`
+	MemoryBytes             uint64              `json:"memory_bytes"`
+	CgroupScope             map[Language]string `json:"cgroup_scope,omitempty"`
+	PeakResetSupported      *bool               `json:"peak_reset_supported,omitempty"`
+	Toolchains              map[Language]string `json:"toolchains"`
+	ServiceURLs             map[Language]string `json:"-"`
 }
 type Request struct {
 	RunID  string `json:"run_id"`
@@ -113,7 +118,7 @@ type ServiceRecord struct {
 	ChildCPUUsec      uint64 `json:"child_cpu_usec"`
 	ChildPeakRSSBytes uint64 `json:"child_peak_rss_bytes"`
 }
-type cgroupSample struct{ cpu, memory uint64 }
+type cgroupSample struct{ cpu, memory, oomKill uint64 }
 type runner struct {
 	mu     sync.Mutex
 	active *Manifest
@@ -121,6 +126,10 @@ type runner struct {
 	http   *http.Client
 	urls   map[Language]string
 	output string
+	// cancelRequested is the synchronized "cancel after current run"
+	// flag: the active request context is NOT cancelled, the current
+	// attempt finishes and no further attempts are dispatched
+	cancelRequested atomic.Bool
 }
 
 func defaultURLs() map[Language]string {
@@ -205,6 +214,16 @@ func readCgroup(root string, reset bool) (cgroupSample, bool, error) {
 	if !ok {
 		return cgroupSample{}, false, errors.New("cpu.stat has no usage_usec")
 	}
+	// oom_kill comes from memory.events; a missing file (cgroup v1 or
+	// unmounted controller) counts as zero rather than a hard error —
+	// cpu.stat above is the hard requirement
+	oomKill := uint64(0)
+	if b, e := os.ReadFile(filepath.Join(root, "memory.events")); e == nil {
+		events, e := parseKV(string(b))
+		if e == nil {
+			oomKill = events["oom_kill"]
+		}
+	}
 	f, e := os.OpenFile(filepath.Join(root, "memory.peak"), os.O_RDWR, 0)
 	if e != nil {
 		return cgroupSample{}, false, e
@@ -219,23 +238,24 @@ func readCgroup(root string, reset bool) (cgroupSample, bool, error) {
 		return cgroupSample{}, false, e
 	}
 	if !reset {
-		return cgroupSample{usage, peak}, true, nil
+		return cgroupSample{usage, peak, oomKill}, true, nil
 	}
 	if _, e = f.WriteString("1"); e != nil {
-		return cgroupSample{usage, peak}, false, nil
+		return cgroupSample{usage, peak, oomKill}, false, nil
 	}
 	if _, e = f.Seek(0, 0); e != nil {
-		return cgroupSample{usage, peak}, false, nil
+		return cgroupSample{usage, peak, oomKill}, false, nil
 	}
 	b, e = io.ReadAll(f)
 	if e != nil {
-		return cgroupSample{usage, peak}, false, nil
+		return cgroupSample{usage, peak, oomKill}, false, nil
 	}
 	if _, e = fmt.Sscan(strings.TrimSpace(string(b)), &peak); e != nil {
-		return cgroupSample{usage, peak}, false, nil
+		return cgroupSample{usage, peak, oomKill}, false, nil
 	}
-	return cgroupSample{usage, peak}, true, nil
+	return cgroupSample{usage, peak, oomKill}, true, nil
 }
+
 func subtractSample(a, b cgroupSample) (uint64, uint64, error) {
 	if b.cpu < a.cpu {
 		return 0, 0, errors.New("CPU counter moved backwards")
@@ -359,10 +379,11 @@ func (r *runner) runWith(ctx context.Context, m *Manifest, caseID string, reps i
 		return nil, err
 	}
 	peakReset := true
+	m.CurrentPhase = "warmup"
 	for w := 0; w < warmup; w++ {
 		for _, c := range selected {
 			for _, l := range orderForRound(w) {
-				if ctx.Err() != nil {
+				if ctx.Err() != nil || r.cancelRequested.Load() {
 					break
 				}
 				m.CurrentCaseID = c.ID
@@ -372,6 +393,10 @@ func (r *runner) runWith(ctx context.Context, m *Manifest, caseID string, reps i
 				if _, _, e := readCgroup(roots[l], true); e == nil {
 					_ = r.runAttempt(ctx, wa)
 				}
+				m.WarmupAttemptsCompleted++
+				if wa.State != "completed" {
+					m.WarmupAttemptsFailed++
+				}
 				if e := r.persist(m); e != nil {
 					return m, e
 				}
@@ -379,12 +404,22 @@ func (r *runner) runWith(ctx context.Context, m *Manifest, caseID string, reps i
 			}
 		}
 	}
+	m.CurrentPhase = "measurement"
 	for i := range m.Attempts {
 		a := &m.Attempts[i]
 		if ctx.Err() != nil {
+			// SIGTERM shutdown: separate from "cancel after current
+			// run", which never aborts in-flight work
 			a.State = "infrastructure_failed"
 			a.Error = "cancelled"
-			m.Status = "cancelled"
+			finalizeAttempt(m, a)
+			continue
+		}
+		if r.cancelRequested.Load() || m.Status == "cancelling" {
+			// cancel requested: dispatch nothing further; undispatched
+			// rows are cancelled, not failed
+			a.State = "cancelled"
+			finalizeAttempt(m, a)
 			continue
 		}
 		m.CurrentCaseID = a.CaseID
@@ -399,6 +434,10 @@ func (r *runner) runWith(ctx context.Context, m *Manifest, caseID string, reps i
 		if e != nil {
 			a.State = "infrastructure_failed"
 			a.Error = e.Error()
+			finalizeAttempt(m, a)
+			if e := r.persist(m); e != nil {
+				return m, e
+			}
 			continue
 		}
 		if e := r.runAttempt(ctx, a); e != nil && a.State == "queued" {
@@ -409,27 +448,115 @@ func (r *runner) runWith(ctx context.Context, m *Manifest, caseID string, reps i
 		if e != nil {
 			a.State = "infrastructure_failed"
 			a.Error = e.Error()
-		} else if cpu, mem, e := subtractSample(before, after); e != nil {
-			a.State = "infrastructure_failed"
-			a.Error = e.Error()
 		} else {
-			a.ServiceCPUUsec = &cpu
-			a.ServicePeakRSSBytes = &mem
+			// memory.events oom_kill is monotonic (reset clears only
+			// memory.peak); any delta is a real OOM even if the API
+			// stayed reachable
+			oom := after.oomKill
+			if after.oomKill >= before.oomKill {
+				oom = after.oomKill - before.oomKill
+			}
+			a.ServiceOOMKillDelta = &oom
+			if oom > 0 {
+				a.State = "infrastructure_failed"
+				a.Error = fmt.Sprintf("service OOM kill: cgroup oom_kill +%d", oom)
+			} else if cpu, mem, e := subtractSample(before, after); e != nil {
+				a.State = "infrastructure_failed"
+				a.Error = e.Error()
+			} else {
+				a.ServiceCPUUsec = &cpu
+				a.ServicePeakRSSBytes = &mem
+			}
 		}
-		a.FinishedAt = time.Now().UTC()
-		m.CompletedAttempts++
+		finalizeAttempt(m, a)
+		compareTrio(m, a)
 		if e := r.persist(m); e != nil {
 			return m, e
 		}
 		time.Sleep(time.Second)
 	}
+	m.CurrentPhase = ""
 	m.PeakResetSupported = &peakReset
 	done := time.Now().UTC()
 	m.FinishedAt = &done
-	if m.Status != "cancelled" {
+	if r.cancelRequested.Load() || m.Status == "cancelling" {
+		m.Status = "cancelled"
+	} else if m.Status != "cancelled" {
 		m.Status = "completed"
 	}
 	return m, r.persist(m)
+}
+
+// finalizeAttempt stamps the terminal fields shared by every exit path:
+// timestamps, terminal state, and the finished count. No timeout,
+// cgroup, or OOM branch may leave an attempt queued in the manifest.
+func finalizeAttempt(m *Manifest, a *Attempt) {
+	if a.FinishedAt.IsZero() {
+		a.FinishedAt = time.Now().UTC()
+	}
+	if a.State == "queued" {
+		a.State = "infrastructure_failed"
+		if a.Error == "" {
+			a.Error = "attempt never reached a terminal state"
+		}
+	}
+	m.CompletedAttempts++
+}
+
+// compareTrio checks checksum agreement for (case_id, repetition, seed,
+// size) once all three language rows are terminal. expected is the
+// majority checksum (2 of 3), else the first completed row's; rows that
+// disagree become checksum_mismatch and drop out of medians. Benchmark
+// workloads are never retried.
+func compareTrio(m *Manifest, a *Attempt) {
+	var trio []*Attempt
+	for i := range m.Attempts {
+		b := &m.Attempts[i]
+		if b.CaseID == a.CaseID && b.Repetition == a.Repetition && b.Seed == a.Seed && b.Size == a.Size {
+			trio = append(trio, b)
+		}
+	}
+	if len(trio) != 3 {
+		return
+	}
+	for _, b := range trio {
+		if b.State != "completed" && b.State != "checksum_mismatch" {
+			return
+		}
+	}
+	counts := map[string]int{}
+	firstCompleted := ""
+	for _, b := range trio {
+		if b.Checksum != "" {
+			counts[b.Checksum]++
+			if firstCompleted == "" {
+				firstCompleted = b.Checksum
+			}
+		}
+	}
+	expected, majority := "", 1
+	for _, b := range trio {
+		if b.Checksum != "" && counts[b.Checksum] > majority {
+			expected, majority = b.Checksum, counts[b.Checksum]
+		}
+	}
+	if expected == "" {
+		// no two rows agree: there is no majority, so no row in the
+		// trio is a valid median sample; expected records the first
+		// completed row's value for the report
+		expected = firstCompleted
+		for _, b := range trio {
+			if b.State == "completed" {
+				b.State = "checksum_mismatch"
+			}
+		}
+	}
+	for _, b := range trio {
+		if b.Checksum != "" && b.Checksum != expected {
+			b.State = "checksum_mismatch"
+		}
+		b.ExpectedChecksum = expected
+	}
 }
 func (r *runner) runAttempt(ctx context.Context, a *Attempt) error {
 	base := r.urls[a.Language]
@@ -538,40 +665,119 @@ func (r *runner) runHTTPCase(ctx context.Context, a *Attempt, base string) error
 	a.ChildElapsedNS = &elapsed
 	return nil
 }
-func (r *runner) poll(ctx context.Context, a *Attempt, base, id string) error {
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
-	deadline := time.NewTimer(120 * time.Second)
-	defer deadline.Stop()
-	for {
-		q, e := http.NewRequestWithContext(ctx, "GET", base+"/api/v1/benchmarks/"+id, nil)
-		if e != nil {
-			return e
+
+const (
+	// 30s for the durable row to leave queued, 120s for the child
+	// starting once it first reports running, 10s for a terminal
+	// record to surface at a deadline. Unstarted queued work is never
+	// labeled a workload timeout.
+	queueStartTimeout = 30 * time.Second
+	pollChildTimeout  = 120 * time.Second
+	terminalTimeout   = 10 * time.Second
+)
+
+func (r *runner) fetchRecord(ctx context.Context, base, id string) (ServiceRecord, bool) {
+	q, e := http.NewRequestWithContext(ctx, "GET", base+"/api/v1/benchmarks/"+id, nil)
+	if e != nil {
+		return ServiceRecord{}, false
+	}
+	p, e := r.http.Do(q)
+	if e != nil {
+		return ServiceRecord{}, false
+	}
+	defer p.Body.Close()
+	var row ServiceRecord
+	if e = json.NewDecoder(p.Body).Decode(&row); e != nil {
+		return ServiceRecord{}, false
+	}
+	return row, true
+}
+
+// applyTerminal copies a terminal durable row into the attempt,
+// propagating the backend error and exit code verbatim.
+func applyTerminal(a *Attempt, row *ServiceRecord) {
+	if row.State != "completed" {
+		a.State = "infrastructure_failed"
+		a.Error = row.Error
+		if a.Error == "" {
+			a.Error = "backend reported " + row.State
 		}
-		p, e := r.http.Do(q)
-		if e == nil {
-			var row ServiceRecord
-			e = json.NewDecoder(p.Body).Decode(&row)
-			p.Body.Close()
-			if e == nil && (row.State == "completed" || row.State == "failed") {
-				if row.State != "completed" {
-					a.State = "infrastructure_failed"
-					a.Error = row.Error
-					return nil
-				}
-				a.State = "completed"
-				a.Checksum = row.Checksum
-				a.ChildElapsedNS = &row.ChildElapsedNS
-				a.ChildCPUUsec = &row.ChildCPUUsec
-				a.ChildPeakRSSBytes = &row.ChildPeakRSSBytes
+		return
+	}
+	a.State = "completed"
+	a.Checksum = row.Checksum
+	a.ChildElapsedNS = &row.ChildElapsedNS
+	a.ChildCPUUsec = &row.ChildCPUUsec
+	a.ChildPeakRSSBytes = &row.ChildPeakRSSBytes
+}
+
+// settleAtDeadline fetches the durable row once more at a deadline,
+// allowing terminalTimeout for a terminal record to surface. Still
+// queued → queue start timeout; still running → child timeout.
+func (r *runner) settleAtDeadline(ctx context.Context, a *Attempt, base, id, state string) error {
+	until := time.Now().Add(terminalTimeout)
+	for {
+		if row, ok := r.fetchRecord(ctx, base, id); ok {
+			if row.State == "completed" || row.State == "failed" {
+				applyTerminal(a, &row)
 				return nil
 			}
+			if row.State == state {
+				break
+			}
+		}
+		if time.Now().After(until) {
+			break
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-deadline.C:
-			return errors.New("workload exceeded 120 seconds")
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	if state == "queued" {
+		return errors.New("queue start timeout: attempt never left queued")
+	}
+	return errors.New("child timeout: attempt never reached a terminal state")
+}
+
+func (r *runner) poll(ctx context.Context, a *Attempt, base, id string) error {
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	queueDeadline := time.NewTimer(queueStartTimeout)
+	defer queueDeadline.Stop()
+	var childDeadline *time.Timer
+	defer func() {
+		if childDeadline != nil {
+			childDeadline.Stop()
+		}
+	}()
+	for {
+		if row, ok := r.fetchRecord(ctx, base, id); ok {
+			if row.State == "completed" || row.State == "failed" {
+				applyTerminal(a, &row)
+				return nil
+			}
+			if row.State == "running" && childDeadline == nil {
+				childDeadline = time.NewTimer(pollChildTimeout)
+			}
+		}
+		var childC <-chan time.Time
+		if childDeadline != nil {
+			childC = childDeadline.C
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-queueDeadline.C:
+			// one more fetch: still queued means the child never started
+			if e := r.settleAtDeadline(ctx, a, base, id, "queued"); e != nil {
+				return e
+			}
+		case <-childC:
+			if e := r.settleAtDeadline(ctx, a, base, id, "running"); e != nil {
+				return e
+			}
 		case <-ticker.C:
 		}
 	}

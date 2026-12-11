@@ -149,9 +149,17 @@ func cancelManifest(r *runner, w http.ResponseWriter, id string) {
 		writeError(w, 404, "comparison not found")
 		return
 	}
-	if r.cancel != nil {
-		r.cancel()
+	if r.active.Status != "queued" && r.active.Status != "running" && r.active.Status != "cancelling" {
+		writeError(w, 409, "comparison is not active")
+		return
 	}
+	// "cancel after current run" is literal: the active request context
+	// is NOT cancelled. The flag makes the runner dispatch no further
+	// attempts once the current row finishes or hits its deadline; the
+	// runner then marks undispatched rows cancelled. SIGTERM shutdown
+	// cancellation stays on r.cancel().
+	r.cancelRequested.Store(true)
+	r.active.Status = "cancelling"
 	writeJSON(w, 200, map[string]string{"status": "cancelling"})
 }
 

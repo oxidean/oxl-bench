@@ -40,7 +40,8 @@ function MetricSummary(props: { rows: ComparisonAttempt[]; metric: Metric; unit:
 }
 
 export function ComparisonTable(props: { comparison: ComparisonDetail }) @{
-  const inProgress = props.comparison.status === 'queued' || props.comparison.status === 'running';
+  const inProgress = props.comparison.status === 'queued' || props.comparison.status === 'running' || props.comparison.status === 'cancelling';
+  const phase = props.comparison.current_phase;
   const allChecksumsAgree = CASES.every((benchmarkCase) => {
     const checksums = LANGUAGES.map((language) => new Set(validRows(props.comparison.attempts.filter((attempt) => attempt.case_id === benchmarkCase.id && attempt.language === language)).map((attempt) => attempt.checksum)));
     return checksums.every((set) => set.size === 1) && new Set(checksums.map((set) => [...set][0])).size === 1;
@@ -49,13 +50,15 @@ export function ComparisonTable(props: { comparison: ComparisonDetail }) @{
   <div class="space-y-4">
     <p role="status" aria-live="polite" class="rounded-lg border border-border bg-background/70 px-4 py-3 text-sm text-foreground">
       {`Comparison ${props.comparison.status} · ${props.comparison.completed_attempts} of ${props.comparison.total_attempts} attempts · requested ${props.comparison.requested_repetitions} repetitions`}
+      {phase && inProgress ? ` · ${phase === 'warmup' ? `warmup round ${props.comparison.current_repetition ?? ''}` : `measurement: ${props.comparison.current_case_id ?? ''} ${LANGUAGE_LABEL[props.comparison.current_language ?? 'oxl']} round ${props.comparison.current_repetition ?? ''}`}` : ''}
+      {inProgress && props.comparison.warmup_attempts_completed > 0 ? ` · warmup ${props.comparison.warmup_attempts_completed - props.comparison.warmup_attempts_failed}/${props.comparison.warmup_attempts_completed} ok` : ''}
     </p>
     <div class="rounded-lg border border-border bg-background/50 px-4 py-3 text-sm">
       <span class="font-semibold text-foreground">Rotating order</span>
       <span class="ml-2 text-muted-foreground">Oxl → Rust → Go · Rust → Go → Oxl · Go → Oxl → Rust</span>
     </div>
     <p class={['rounded-lg border px-4 py-3 text-sm font-semibold', allChecksumsAgree ? 'border-success/40 bg-success/10 text-foreground' : inProgress ? 'border-border bg-muted/60 text-foreground' : 'border-warning/40 bg-warning/10 text-foreground']} role="status">
-      {allChecksumsAgree ? 'Checksums agree for all cases' : inProgress ? 'Checksum parity is judged once every case has 10 successful matching samples per language. Progress updates every 2 seconds.' : 'Comparison incomplete: checksum parity needs 10 successful matching samples per language and case.'}
+      {allChecksumsAgree ? 'Checksums agree for all cases' : inProgress ? 'Running: parity is judged once every case has 10 successful matching samples per language. Progress updates every 2 seconds.' : 'Comparison incomplete: checksum parity needs 10 successful matching samples per language and case.'}
     </p>
     <div class="space-y-4">
       @for (const benchmarkCase of CASES; key benchmarkCase.id) {
@@ -98,7 +101,8 @@ function ComparisonRow(props: { comparison: ComparisonDetail; caseId: Comparison
   const rows = props.comparison.attempts.filter((attempt) => attempt.case_id === props.caseId && attempt.language === props.language);
   const valid = validRows(rows);
   const failed = rows.filter((row) => row.state === 'infrastructure_failed' || row.state === 'checksum_mismatch').length;
-  const pending = rows.length - valid.length - failed;
+  const cancelled = rows.filter((row) => row.state === 'cancelled').length;
+  const pending = rows.filter((row) => row.state === 'queued' || row.state === 'running').length;
   const checksums = new Set(valid.map((row) => row.checksum));
   const allValidForCase = validRows(props.comparison.attempts.filter((attempt) => attempt.case_id === props.caseId));
   const expected = new Set(allValidForCase.map((row) => row.expected_checksum ?? row.checksum));
@@ -115,8 +119,7 @@ function ComparisonRow(props: { comparison: ComparisonDetail; caseId: Comparison
     <td class="px-4 py-3"><MetricSummary rows={valid} metric={metric} unit={unit} />{props.caseId !== 'queue-storage-e2e' ? <span class="mt-1 block text-xs text-muted-foreground">{`Child peak RSS: ${format(median(valid.map((row) => row.child_peak_rss_bytes).filter((value): value is number => value !== null)), 'bytes')}`}</span> : null}</td>
     <td class="px-4 py-3 text-xs">
       <span class={statusClass}>{status}</span>
-      <span class="mt-1 block max-w-40 break-all font-mono text-muted-foreground">{[...checksums][0] ?? '—'}</span>
-      <span class="mt-1 block text-muted-foreground">{`${pending} pending · ${failed} failed`}</span>
+      <span class="mt-1 block text-muted-foreground">{`${pending} pending · ${failed} failed${cancelled > 0 ? ` · ${cancelled} cancelled` : ''}`}</span>
     </td>
   </tr>
 }
@@ -127,7 +130,7 @@ export function ComparisonPanel() @{
   const [loading, setLoading] = useState(false);
   const [canceling, setCanceling] = useState(false);
   const [error, setError] = useState('');
-  const active = comparison?.status === 'queued' || comparison?.status === 'running';
+  const active = comparison?.status === 'queued' || comparison?.status === 'running' || comparison?.status === 'cancelling';
 
   async function refresh(id: string) {
     try {
@@ -144,7 +147,7 @@ export function ComparisonPanel() @{
     const adopt = async () => {
       try {
         const latest = await getLatestComparison();
-        if (mounted && latest && (latest.status === 'queued' || latest.status === 'running')) {
+        if (mounted && latest && (latest.status === 'queued' || latest.status === 'running' || latest.status === 'cancelling')) {
           setComparisonId(latest.id);
           setComparison(latest);
         }
@@ -155,6 +158,7 @@ export function ComparisonPanel() @{
     void adopt();
     return () => { mounted = false; };
   }, []);
+
 
   useEffect(() => {
     if (!comparisonId) return;
