@@ -128,14 +128,18 @@ fn comp_record_from_item(m: dynamodb.AttrMap) -> str {
     return attr_str(m, "record")
 }
 
-fn comp_get(id: str) -> str {
+fn comp_get_cl(cl: ref dynamodb.Client, id: str) -> str {
     if !valid_uuid(id) { return "" }
-    [cl, e] = dbcl()
-    if e != nil { return "" }
     key := am1("id", dynamodb.av_s(id))
     [item, ie] = cl.get_item(comp_table(), key, true)
     if ie != nil || !item.found { return "" }
     return comp_record_from_item(item.m)
+}
+
+fn comp_get(id: str) -> str {
+    [cl, e] = dbcl()
+    if e != nil { return "" }
+    return comp_get_cl(cl, id)
 }
 
 // comp_put_cond inserts with attribute_not_exists(id); false means the
@@ -147,14 +151,14 @@ fn comp_put_cond(id: str, record: str, created_at: int) -> bool {
     return ce == nil
 }
 
-fn comp_save(record: str) -> bool {
+// comp_save stores an updated record under its id; the worker path
+// passes its shared client so record updates stop building sessions
+fn comp_save(cl: ref dynamodb.Client, record: str) -> bool {
     j := json.jparse(record)
     if j.kind != 4 { return false }
     id_node := json.jget(j, "run_id")
     created_node := json.jget(j, "created_at")
     if id_node == nil || id_node.kind != 3 || created_node == nil { return false }
-    [cl, e] = dbcl()
-    if e != nil { return false }
     return cl.put_item(comp_table(), comp_item(id_node.s, record, created_node.i)) == nil
 }
 
@@ -239,32 +243,93 @@ fn comp_ensure_queue() -> bool {
     return se3 == nil
 }
 
-// comp_update_state patches state + stage timestamps on the record
-fn comp_update_state(id: str, state: str, started_at: int, finished_at: int, checksum: str, exit_code: int, error: str, elapsed_ns: int, cpu_usec: int, rss_bytes: int) -> bool {
-    record := comp_get(id)
-    if len(record) == 0 { return false }
+// comp_jget_last returns the LAST member with this key as a detached
+// deep copy, or nil. Records written before the canonical-record fix
+// may carry duplicate keys from append-only updates; the last value is
+// the newest, so state checks must read it rather than the first.
+fn comp_jget_last(obj: ref json.Json, key: str) -> own json.Json {
+    res := json.jget(obj, key)
+    m := obj.child
+    for m != nil {
+        if m.key == key { res = json.jclone(m) }
+        m = m.next
+    }
+    return res
+}
+
+fn comp_str_field(j: ref json.Json, key: str, def: str) -> str {
+    n := comp_jget_last(j, key)
+    if n != nil && n.kind == 3 { return n.s }
+    return def
+}
+
+fn comp_int_field(j: ref json.Json, key: str, def: int) -> int {
+    n := comp_jget_last(j, key)
+    if n != nil && n.kind == 2 { return n.i }
+    return def
+}
+
+// comp_updated_record rebuilds a record with exactly one of every
+// comparison field. Values carried by this update replace the previous
+// ones; untouched fields keep the last historical occurrence (never a
+// stale first-match from duplicate-key records).
+fn comp_updated_record(record: str, state: str, started_at: int, finished_at: int, checksum: str, exit_code: int, error: str, elapsed_ns: int, cpu_usec: int, rss_bytes: int) -> str {
     j := json.jparse(record)
-    if j.kind != 4 { return false }
-    json.jadd(j, "state", json.jstr(state))
-    if started_at > 0 { json.jadd(j, "started_at", json.jint(started_at)) }
-    if finished_at > 0 { json.jadd(j, "finished_at", json.jint(finished_at)) }
-    if len(checksum) > 0 { json.jadd(j, "checksum", json.jstr(checksum)) }
-    json.jadd(j, "exit_code", json.jint(exit_code))
-    if len(error) > 0 { json.jadd(j, "error", json.jstr(error)) }
-    if elapsed_ns > 0 { json.jadd(j, "child_elapsed_ns", json.jint(elapsed_ns)) }
-    if cpu_usec > 0 { json.jadd(j, "child_cpu_usec", json.jint(cpu_usec)) }
-    if rss_bytes > 0 { json.jadd(j, "child_peak_rss_bytes", json.jint(rss_bytes)) }
-    return comp_save(json.tojson(j))
+    if j.kind != 4 { return "" }
+    r := json.jobj()
+    json.jadd(r, "run_id", json.jstr(comp_str_field(j, "run_id", "")))
+    json.jadd(r, "case_id", json.jstr(comp_str_field(j, "case_id", "")))
+    json.jadd(r, "seed", json.jint(comp_int_field(j, "seed", 0)))
+    json.jadd(r, "size", json.jint(comp_int_field(j, "size", 0)))
+    json.jadd(r, "language", json.jstr(comp_str_field(j, "language", comp_language())))
+    json.jadd(r, "build_version", json.jstr(comp_str_field(j, "build_version", comp_version())))
+    json.jadd(r, "state", json.jstr(state))
+    json.jadd(r, "created_at", json.jint(comp_int_field(j, "created_at", 0)))
+    old_started := comp_int_field(j, "started_at", 0)
+    if started_at > 0 { old_started = started_at }
+    json.jadd(r, "started_at", json.jint(old_started))
+    old_finished := comp_int_field(j, "finished_at", 0)
+    if finished_at > 0 { old_finished = finished_at }
+    json.jadd(r, "finished_at", json.jint(old_finished))
+    old_checksum := comp_str_field(j, "checksum", "")
+    if len(checksum) > 0 { old_checksum = checksum }
+    json.jadd(r, "checksum", json.jstr(old_checksum))
+    json.jadd(r, "exit_code", json.jint(exit_code))
+    old_error := comp_str_field(j, "error", "")
+    if len(error) > 0 { old_error = error }
+    json.jadd(r, "error", json.jstr(old_error))
+    old_elapsed := comp_int_field(j, "child_elapsed_ns", 0)
+    if elapsed_ns > 0 { old_elapsed = elapsed_ns }
+    json.jadd(r, "child_elapsed_ns", json.jint(old_elapsed))
+    old_cpu := comp_int_field(j, "child_cpu_usec", 0)
+    if cpu_usec > 0 { old_cpu = cpu_usec }
+    json.jadd(r, "child_cpu_usec", json.jint(old_cpu))
+    old_rss := comp_int_field(j, "child_peak_rss_bytes", 0)
+    if rss_bytes > 0 { old_rss = rss_bytes }
+    json.jadd(r, "child_peak_rss_bytes", json.jint(old_rss))
+    return json.tojson(r)
+}
+
+// comp_update_state patches state + stage timestamps on the record by
+// saving a canonical single-key rebuild (append-only jadd updates left
+// duplicate keys whose first match hid the newest state). Worker path
+// only: takes the shared AwsClients bundle.
+fn comp_update_state(w: ref AwsClients, id: str, state: str, started_at: int, finished_at: int, checksum: str, exit_code: int, error: str, elapsed_ns: int, cpu_usec: int, rss_bytes: int) -> bool {
+    record := comp_get_cl(w.ddb, id)
+    if len(record) == 0 { return false }
+    updated := comp_updated_record(record, state, started_at, finished_at, checksum, exit_code, error, elapsed_ns, cpu_usec, rss_bytes)
+    if len(updated) == 0 { return false }
+    return comp_save(w.ddb, updated)
 }
 
 // comp_process runs one comparison workload; duplicate deliveries are
 // no-ops (state re-check mirrors process_run)
-fn comp_process(id: str) {
-    record := comp_get(id)
+fn comp_process(w: ref AwsClients, id: str) {
+    record := comp_get_cl(w.ddb, id)
     if len(record) == 0 { return }
     j := json.jparse(record)
     if j.kind != 4 { return }
-    state_node := json.jget(j, "state")
+    state_node := comp_jget_last(j, "state")
     if state_node == nil || state_node.kind != 3 || (state_node.s != "queued") { return }
     case_node := json.jget(j, "case_id")
     seed_node := json.jget(j, "seed")
@@ -274,7 +339,7 @@ fn comp_process(id: str) {
     workload := case_id
     if workload == "queue-storage-e2e" { workload = "integer-chain" }
     if workload == "http-concurrency" { return }
-    comp_update_state(id, "running", now_ms(), 0, "", 0, "", 0, 0, 0)
+    comp_update_state(w, id, "running", now_ms(), 0, "", 0, "", 0, 0, 0)
     // GNU time (Debian) has no -l; the BENCH_METRICS line matches the
     // Rust and Go services' format: %e %U %S %M
     argv := mkslice(str, 6)
@@ -286,15 +351,15 @@ fn comp_process(id: str) {
     argv[5] = itoa(size_node.i)
     command := exec.cmd("/usr/bin/time", argv)
     [out, e] = command.output()
-    if e != nil { comp_update_state(id, "failed", 0, now_ms(), "", 1, "benchmark process could not start", 0, 0, 0); return }
+    if e != nil { comp_update_state(w, id, "failed", 0, now_ms(), "", 1, "benchmark process could not start", 0, 0, 0); return }
     // checksum is stdout; metrics come from the BENCH_METRICS stderr line
     checksum_str := strings.trim(out.stdout as str)
     metrics := comp_parse_metrics(out.stderr as str)
     if out.status != 0 {
-        comp_update_state(id, "failed", 0, now_ms(), "", out.status, "benchmark failed", metrics.elapsed_ns, metrics.cpu_usec, metrics.rss_bytes)
+        comp_update_state(w, id, "failed", 0, now_ms(), "", out.status, "benchmark failed", metrics.elapsed_ns, metrics.cpu_usec, metrics.rss_bytes)
         return
     }
-    comp_update_state(id, "completed", 0, now_ms(), checksum_str, 0, "", metrics.elapsed_ns, metrics.cpu_usec, metrics.rss_bytes)
+    comp_update_state(w, id, "completed", 0, now_ms(), checksum_str, 0, "", metrics.elapsed_ns, metrics.cpu_usec, metrics.rss_bytes)
 }
 
 struct CompMetrics { elapsed_ns: int, cpu_usec: int, rss_bytes: int }
@@ -336,9 +401,7 @@ fn comp_parse_metrics(stderr: str) -> CompMetrics {
 
 // comp_reconcile re-dispatches comparison runs stuck queued > 10 s
 // (Floci's SNS→SQS fan-out silently drops messages)
-fn comp_reconcile() {
-    [cl, e] = dbcl()
-    if e != nil { return }
+fn comp_reconcile(w: ref AwsClients) {
     cutoff := itoa(now_ms() - 10000)
     names := mkslice(aws.Pair, 0)
     names = push(names, aws.Pair{k: "#p", v: "gsi1pk"})
@@ -347,35 +410,31 @@ fn comp_reconcile() {
     empty := pk_empty()
     // list-index keys are (gsi1pk, created_at); state is checked
     // client-side since it is not a key attribute of this index
-    [page, qe] = cl.query(comp_table(), "#p = :p AND created_at < :c", "list-index", names, vals, 25, false, empty)
+    [page, qe] = w.ddb.query(comp_table(), "#p = :p AND created_at < :c", "list-index", names, vals, 25, false, empty)
     if qe != nil { return }
     i := 0
     for i < len(page.items) {
         item := page.items[i]
         record := json.jparse(comp_record_from_item(item))
         if record.kind == 4 {
-            state_node := json.jget(record, "state")
+            state_node := comp_jget_last(record, "state")
             id_node := json.jget(record, "run_id")
-            if state_node != nil && state_node.kind == 3 && state_node.s == "queued" && id_node != nil && id_node.kind == 3 { comp_process(id_node.s) }
+            if state_node != nil && state_node.kind == 3 && state_node.s == "queued" && id_node != nil && id_node.kind == 3 { comp_process(w, id_node.s) }
         }
         i = i + 1
     }
 }
 
 // comp_receive drains one page of the comparison queue
-fn comp_receive() {
-    [scl, se] = sqscl()
-    if se != nil { return }
-    [qurl, qe] = scl.create_queue(comp_queue(), queue_attrs())
-    if qe != nil { return }
-    [msgs, me] = scl.receive_message(qurl, 5, 1)
+fn comp_receive(w: ref AwsClients) {
+    [msgs, me] = w.sqs.receive_message(w.comp_qurl, 5, 1)
     if me != nil { return }
     i := 0
     for i < len(msgs.msgs) {
         msg := msgs.msgs[i]
         id := run_id_from_message(msg.body)
-        if len(id) > 0 { comp_process(id) }
-        scl.delete_message(qurl, msg.receipt_handle)
+        if len(id) > 0 { comp_process(w, id) }
+        w.sqs.delete_message(w.comp_qurl, msg.receipt_handle)
         i = i + 1
     }
 }
@@ -434,6 +493,35 @@ fn snscl() -> [own sns.Client, err] {
 
 fn sqscl() -> [own sqs.Client, err] {
     return sqs.new_client(aws_cfg())
+}
+
+// AwsClients is the worker-owned client bundle: built once per worker
+// process and reused across every poll/reconcile/record-update pass so
+// the loop stops allocating a new AWS session per operation.
+struct AwsClients {
+    ddb: own dynamodb.Client,
+    sns: own sns.Client,
+    sqs: own sqs.Client,
+    comp_qurl: str,
+    queue_url: str,
+}
+
+fn aws_clients() -> [own AwsClients, err] {
+    [d, e1] = dbcl()
+    if e1 != nil { let none: own AwsClients = nil; return none, e1 }
+    [s, e2] = snscl()
+    if e2 != nil { let none: own AwsClients = nil; return none, e2 }
+    [q, e3] = sqscl()
+    if e3 != nil { let none: own AwsClients = nil; return none, e3 }
+    [qurl, e4] = q.create_queue(comp_queue(), queue_attrs())
+    if e4 != nil { let none: own AwsClients = nil; return none, e4 }
+    c := new(AwsClients)
+    c.ddb = d
+    c.sns = s
+    c.sqs = q
+    c.comp_qurl = qurl
+    c.queue_url = ""
+    return c, nil
 }
 
 fn queue_arn(qurl: str) -> str {
@@ -662,23 +750,25 @@ fn row_field_vals(row: str) -> []dynamodb.AttrV {
     return vals
 }
 
-fn id_row(id: str) -> str {
+fn id_row_cl(cl: ref dynamodb.Client, id: str) -> str {
     if !valid_run_id(id) { return "" }
-    [cl, e] = dbcl()
-    if e != nil { return "" }
     key := am1("id", dynamodb.av_s(id))
     [item, ie] = cl.get_item(table_name, key, true)
     if ie != nil || !item.found { return "" }
     return item_row(item.m)
 }
 
+fn id_row(id: str) -> str {
+    [cl, e] = dbcl()
+    if e != nil { return "" }
+    return id_row_cl(cl, id)
+}
+
 // update_status records the status transition plus the stage timestamp
 // that powers the pipeline panel. status is a DynamoDB reserved word, so
 // it goes through a placeholder name.
-fn update_status(id: str, status: str) {
+fn update_status(cl: ref dynamodb.Client, id: str, status: str) {
     if !valid_run_id(id) { return }
-    [cl, e] = dbcl()
-    if e != nil { return }
     key := am1("id", dynamodb.av_s(id))
     names := mkslice(aws.Pair, 0)
     names = push(names, aws.Pair{k: "#st", v: "status"})
@@ -696,10 +786,8 @@ fn update_status(id: str, status: str) {
     cl.update_item(table_name, key, "SET " + sets, "", names, vals)
 }
 
-fn save_result(id: str, status: str, result: str) {
+fn save_result(cl: ref dynamodb.Client, id: str, status: str, result: str) {
     if !valid_run_id(id) { return }
-    [cl, e] = dbcl()
-    if e != nil { return }
     key := am1("id", dynamodb.av_s(id))
     names := mkslice(aws.Pair, 0)
     names = push(names, aws.Pair{k: "#st", v: "status"})
@@ -736,31 +824,27 @@ fn list_rows() -> str {
 
 // send_pending publishes runs the API inserted (status publish_pending),
 // flipping them to queued
-fn send_pending() {
-    [cl, e] = dbcl()
-    if e != nil { return }
+fn send_pending(w: ref AwsClients) {
     names := mkslice(aws.Pair, 0)
     names = push(names, aws.Pair{k: "#st", v: "status"})
     vals := am1(":st", dynamodb.av_s("publish_pending"))
     empty := pk_empty()
-    [page, qe] = cl.query(table_name, "#st = :st", "status-index", names, vals, 10, true, empty)
+    [page, qe] = w.ddb.query(table_name, "#st = :st", "status-index", names, vals, 10, true, empty)
     if qe != nil { return }
     i := 0
     for i < len(page.items) {
         id := attr_str(page.items[i], "id")
-        if len(id) > 0 && publish_run(id) { update_status(id, "queued") } else { usleep(250000) }
+        if len(id) > 0 && publish_run(w, id) { update_status(w.ddb, id, "queued") } else { usleep(250000) }
         i = i + 1
     }
 }
 
 // publish_run sends the run event to the SNS topic; SQS receives it via
 // the topic's raw-delivery subscription
-fn publish_run(id: str) -> bool {
-    [cl, e] = snscl()
-    if e != nil { return false }
-    [tarn, te] = cl.create_topic(topic_name)
+fn publish_run(w: ref AwsClients, id: str) -> bool {
+    [tarn, te] = w.sns.create_topic(topic_name)
     if te != nil { return false }
-    [_mid, pe] = cl.publish(tarn, "{\"run_id\":\"" + id + "\"}", "")
+    [_mid, pe] = w.sns.publish(tarn, "{\"run_id\":\"" + id + "\"}", "")
     return pe == nil
 }
 
@@ -813,36 +897,32 @@ fn run_id_from_message(body: str) -> str {
 // than 10 s are executed directly. process_run re-checks status, so a
 // duplicate delivery is a no-op. Runs EVERY loop pass — Floci's SNS→SQS
 // fan-out silently drops messages.
-fn reconcile_stuck() {
-    [cl, e] = dbcl()
-    if e != nil { return }
+fn reconcile_stuck(w: ref AwsClients) {
     cutoff := itoa(now_ms() - 10000)
     names := mkslice(aws.Pair, 0)
     names = push(names, aws.Pair{k: "#st", v: "status"})
     // publish_pending → publish + mark queued
-    pk := am1("status", dynamodb.av_s("publish_pending"))
     cvals := am1(":st", dynamodb.av_s("publish_pending"))
     cvals.pairs = push(cvals.pairs, dynamodb.AttrPair{key: ":c", val: dynamodb.av_n(cutoff)})
     empty := pk_empty()
-    [page, qe] = cl.query(table_name, "#st = :st AND created_at < :c", "status-index", names, cvals, 25, true, empty)
+    [page, qe] = w.ddb.query(table_name, "#st = :st AND created_at < :c", "status-index", names, cvals, 25, true, empty)
     if qe == nil {
         i := 0
         for i < len(page.items) {
             id := attr_str(page.items[i], "id")
-            if len(id) > 0 && publish_run(id) { update_status(id, "queued") }
+            if len(id) > 0 && publish_run(w, id) { update_status(w.ddb, id, "queued") }
             i = i + 1
         }
     }
     // queued → execute directly (the fan-out dropped the message)
-    pk = am1("status", dynamodb.av_s("queued"))
     qvals := am1(":st", dynamodb.av_s("queued"))
     qvals.pairs = push(qvals.pairs, dynamodb.AttrPair{key: ":c", val: dynamodb.av_n(cutoff)})
-    [page2, qe2] = cl.query(table_name, "#st = :st AND created_at < :c", "status-index", names, qvals, 25, true, empty)
+    [page2, qe2] = w.ddb.query(table_name, "#st = :st AND created_at < :c", "status-index", names, qvals, 25, true, empty)
     if qe2 == nil {
         i := 0
         for i < len(page2.items) {
             id := attr_str(page2.items[i], "id")
-            if len(id) > 0 { process_run(id, attr_str(page2.items[i], "profile"), atoi(attr_str(page2.items[i], "iterations"))) }
+            if len(id) > 0 { process_run(w, id, attr_str(page2.items[i], "profile"), atoi(attr_str(page2.items[i], "iterations"))) }
             i = i + 1
         }
     }
@@ -890,10 +970,10 @@ fn benchmark_result(iterations: int, stdout: str, stderr: str, exit_code: int) -
     return json.tojson(result)
 }
 
-fn process_run(id: str, profile: str, iterations: int) {
-    row := id_row(id)
+fn process_run(w: ref AwsClients, id: str, profile: str, iterations: int) {
+    row := id_row_cl(w.ddb, id)
     if len(row) == 0 || row_field(row, 2) == "completed" || row_field(row, 2) == "failed" { return }
-    update_status(id, "running")
+    update_status(w.ddb, id, "running")
     argv := mkslice(str, 4)
     argv[0] = "-lp"
     argv[1] = target_path()
@@ -901,10 +981,10 @@ fn process_run(id: str, profile: str, iterations: int) {
     argv[3] = itoa(iterations)
     command := exec.cmd("/usr/bin/time", argv)
     [out, e] = command.output()
-    if e != nil { save_result(id, "failed", "{\"error\":\"benchmark process could not start\"}"); return }
+    if e != nil { save_result(w.ddb, id, "failed", "{\"error\":\"benchmark process could not start\"}"); return }
     result := benchmark_result(iterations, out.stdout as str, out.stderr as str, out.status)
-    if out.status != 0 { save_result(id, "failed", result); return }
-    save_result(id, "completed", result)
+    if out.status != 0 { save_result(w.ddb, id, "failed", result); return }
+    save_result(w.ddb, id, "completed", result)
 }
 
 // ---------- HTTP API (in-process DynamoDB — susp handlers) ----------
@@ -1033,32 +1113,33 @@ fn worker_loop() {
     if !comp_ok { println("worker: comparison table init failed"); exit(1) }
     if !ensure_queue() { println("worker: ensure_queue failed"); exit(1) }
     if !comp_ensure_queue() { println("worker: comparison queue failed"); exit(1) }
-    [scl, se] = sqscl()
-    if se != nil { println("worker: sqs client failed"); exit(1) }
-    [qurl, qe2] = scl.create_queue(queue_name, queue_attrs())
+    [w, werr] = aws_clients()
+    if werr != nil { println("worker: aws clients failed"); exit(1) }
+    [qurl, qe2] = w.sqs.create_queue(queue_name, queue_attrs())
     if qe2 != nil { println("worker: queue url failed"); exit(1) }
-    println("worker: consuming " + qurl)
+    w.queue_url = qurl
+    println("worker: consuming " + w.queue_url)
     for true {
         // publish runs the API inserted, then dispatch via SNS → SQS
-        send_pending()
+        send_pending(w)
         // reconciliation runs EVERY pass: Floci's SNS→SQS fan-out silently
-        // drops messages, and process_run re-checks status, so a duplicate
+        // drops messages, and process_run re-checks state, so a duplicate
         // delivery is a no-op
-        reconcile_stuck()
-        comp_reconcile()
-        comp_receive()
+        reconcile_stuck(w)
+        comp_reconcile(w)
+        comp_receive(w)
         // receive + process one page of SQS messages
-        [msgs, me] = scl.receive_message(qurl, 5, 1)
+        [msgs, me] = w.sqs.receive_message(w.queue_url, 5, 1)
         if me == nil {
             i := 0
             for i < len(msgs.msgs) {
                 msg := msgs.msgs[i]
                 id := run_id_from_message(msg.body)
-                row := id_row(id)
+                row := id_row_cl(w.ddb, id)
                 if len(row) > 0 && row_field(row, 2) != "completed" && row_field(row, 2) != "failed" {
-                    process_run(id, row_field(row, 3), atoi(row_field(row, 4)))
+                    process_run(w, id, row_field(row, 3), atoi(row_field(row, 4)))
                 }
-                scl.delete_message(qurl, msg.receipt_handle)
+                w.sqs.delete_message(w.queue_url, msg.receipt_handle)
                 i = i + 1
             }
         }

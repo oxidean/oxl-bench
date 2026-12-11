@@ -161,6 +161,82 @@ fn test_run_request_validation() {
     testing.expect(route(App{}, "POST", "/api/runs", "{\"iterations\":999}").status == 400, "too few iterations rejected")
     testing.expect(route(App{}, "POST", "/api/runs", "{\"iterations\":20000001}").status == 400, "too many iterations rejected")
 }
+// count_key counts members with this key in a parsed object
+fn count_key(j: ref json.Json, key: str) -> int {
+    n := 0
+    m := j.child
+    for m != nil {
+        if m.key == key { n = n + 1 }
+        m = m.next
+    }
+    return n
+}
+
+fn test_comp_updated_record_transitions() {
+    // queued -> running preserves created_at, writes started_at once
+    created := comp_record_json("018f0000-0000-7000-8000-000000000001", "integer-chain", 42, 1000, "queued", 1700000000000)
+    running := comp_updated_record(created, "running", 1700000000500, 0, "", 0, "", 0, 0, 0)
+    rj := json.jparse(running)
+    testing.expect(rj.kind == 4, "running record parses")
+    testing.expect(count_key(rj, "state") == 1, "one state key")
+    testing.expect(count_key(rj, "started_at") == 1, "one started_at key")
+    st := comp_jget_last(rj, "state")
+    testing.expect(st != nil && st.s == "running", "state running")
+    sa := comp_jget_last(rj, "started_at")
+    testing.expect(sa != nil && sa.i == 1700000000500, "started_at set")
+    ca := comp_jget_last(rj, "created_at")
+    testing.expect(ca != nil && ca.i == 1700000000000, "created_at preserved")
+    // running -> completed: checksum + metrics + finish, started_at kept
+    done := comp_updated_record(running, "completed", 0, 1700000001000, "abc123", 0, "", 900000000, 1200, 4096)
+    dj := json.jparse(done)
+    testing.expect(dj.kind == 4, "completed record parses")
+    testing.expect(count_key(dj, "state") == 1, "one state key after completion")
+    ds := comp_jget_last(dj, "state")
+    testing.expect(ds != nil && ds.s == "completed", "terminal state read")
+    ds2 := comp_jget_last(dj, "started_at")
+    testing.expect(ds2 != nil && ds2.i == 1700000000500, "started_at kept on completion")
+    df := comp_jget_last(dj, "finished_at")
+    testing.expect(df != nil && df.i == 1700000001000, "finished_at set")
+    dc := comp_jget_last(dj, "checksum")
+    testing.expect(dc != nil && dc.s == "abc123", "checksum set")
+    de := comp_jget_last(dj, "child_elapsed_ns")
+    testing.expect(de != nil && de.i == 900000000, "elapsed set")
+    dcre := comp_jget_last(dj, "created_at")
+    testing.expect(dcre != nil && dcre.i == 1700000000000, "created_at still preserved")
+    // running -> failed: exit code + error, no checksum
+    failed := comp_updated_record(running, "failed", 0, 1700000002000, "", 3, "benchmark failed", 0, 0, 0)
+    fj := json.jparse(failed)
+    fs := comp_jget_last(fj, "state")
+    testing.expect(fs != nil && fs.s == "failed", "failed state read")
+    fe := comp_jget_last(fj, "exit_code")
+    testing.expect(fe != nil && fe.i == 3, "exit code set")
+    ferr := comp_jget_last(fj, "error")
+    testing.expect(ferr != nil && ferr.s == "benchmark failed", "error set")
+    fcs := comp_jget_last(fj, "checksum")
+    testing.expect(fcs != nil && fcs.s == "", "checksum stays empty")
+}
+
+fn test_comp_jget_last_duplicate_fixture() {
+    // historical duplicate-key record: queued written first, completed
+    // appended later; last match is terminal, first match lies
+    dup := "{\"run_id\":\"018f0000-0000-7000-8000-000000000002\",\"state\":\"queued\",\"checksum\":\"\",\"state\":\"completed\",\"checksum\":\"abc\"}"
+    j := json.jparse(dup)
+    first := json.jget(j, "state")
+    testing.expect(first != nil && first.s == "queued", "first match is stale queued")
+    last := comp_jget_last(j, "state")
+    testing.expect(last != nil && last.s == "completed", "last match is terminal completed")
+    last_cs := comp_jget_last(j, "checksum")
+    testing.expect(last_cs != nil && last_cs.s == "abc", "last checksum wins")
+    // canonicalize: the rebuilt record has one state key and comp_process's
+    // queued check would reject re-execution
+    canon := comp_updated_record(dup, "completed", 0, 1700000003000, "abc", 0, "", 0, 0, 0)
+    cj := json.jparse(canon)
+    testing.expect(count_key(cj, "state") == 1, "canonical has one state key")
+    testing.expect(count_key(cj, "checksum") == 1, "canonical has one checksum key")
+    cs := comp_jget_last(cj, "state")
+    testing.expect(cs != nil && cs.s == "completed", "canonical state terminal")
+}
+
 fn main() {
     test_row_field()
     test_valid_run_id()
@@ -172,5 +248,7 @@ fn main() {
     test_rows_json_shapes_run_list()
     test_delete_table_response_ok()
     test_run_request_validation()
+    test_comp_updated_record_transitions()
+    test_comp_jget_last_duplicate_fixture()
     println("backend tests: all passed")
 }

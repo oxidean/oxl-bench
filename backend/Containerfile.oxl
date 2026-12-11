@@ -1,7 +1,7 @@
 ARG TARGETARCH=arm64
 FROM debian:bookworm-slim AS oxl-toolchain
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gzip tar libsqlite3-0 libsqlite3-dev build-essential && rm -rf /var/lib/apt/lists/*
-RUN case "$TARGETARCH" in \
+RUN case "${TARGETARCH:-arm64}" in \
       amd64) tool=linux-x86_64; sha=25e8bc90c43839934686509197122df87acf6b0a1fc99b04cc8fd9187da3dcfc ;; \
       arm64) tool=linux-arm64; sha=71da4f4d58366bd0a138fd101fd45afc6077c42cee9f0f36f27e618d33a89fd5 ;; \
       *) echo "unsupported TARGETARCH $TARGETARCH" >&2 && exit 1 ;; \
