@@ -279,6 +279,17 @@ func (r *runner) health(ctx context.Context) error {
 	return nil
 }
 func (r *runner) run(ctx context.Context, caseID string, reps int, seed uint64, warmup int) (*Manifest, error) {
+	id, err := newID()
+	if err != nil {
+		return nil, err
+	}
+	return r.runWith(ctx, &Manifest{ID: id}, caseID, reps, seed, warmup)
+}
+
+// runWith executes the suite into the caller-supplied manifest so that the
+// serve API mutates the same object it hands out: progress (status, attempts,
+// current position) becomes visible to pollers during warmup and rounds.
+func (r *runner) runWith(ctx context.Context, m *Manifest, caseID string, reps int, seed uint64, warmup int) (*Manifest, error) {
 	if reps < 1 || reps > 10 {
 		return nil, errors.New("repetitions must be 1..10")
 	}
@@ -326,11 +337,23 @@ func (r *runner) run(ctx context.Context, caseID string, reps int, seed uint64, 
 		}
 		roots[l] = root
 	}
-	id, err := newID()
-	if err != nil {
-		return nil, err
+	m.Status = "running"
+	m.RequestedRepetitions = reps
+	m.WarmupRepetitions = warmup
+	m.CgroupScope = scope
+	m.TotalAttempts = len(selected) * reps * 3
+	m.ExecutionOrder = []Language{Oxl, Rust, Go, Rust, Go, Oxl, Go, Oxl, Rust}
+	m.Cases = selected
+	m.OS = runtime.GOOS
+	m.Architecture = runtime.GOARCH
+	m.Hostname = hostname()
+	m.CodeRevision = codeRevision()
+	m.ConfigHash = configHash()
+	m.ServiceURLs = r.urls
+	m.Toolchains = map[Language]string{Oxl: "0.33.6", Rust: "0.1.0", Go: "go-1.26.1"}
+	if m.CreatedAt.IsZero() {
+		m.CreatedAt = time.Now().UTC()
 	}
-	m := &Manifest{ID: id, Status: "running", RequestedRepetitions: reps, WarmupRepetitions: warmup, CgroupScope: scope, TotalAttempts: len(selected) * reps * 3, ExecutionOrder: []Language{Oxl, Rust, Go, Rust, Go, Oxl, Go, Oxl, Rust}, Cases: selected, CreatedAt: time.Now().UTC(), OS: runtime.GOOS, Architecture: runtime.GOARCH, Hostname: hostname(), CodeRevision: codeRevision(), ConfigHash: configHash(), ServiceURLs: r.urls, Toolchains: map[Language]string{Oxl: "0.33.6", Rust: "0.1.0", Go: "go-1.26.1"}}
 	m.Attempts = planOrder(selected, reps)
 	if err := r.persist(m); err != nil {
 		return nil, err
@@ -342,9 +365,15 @@ func (r *runner) run(ctx context.Context, caseID string, reps int, seed uint64, 
 				if ctx.Err() != nil {
 					break
 				}
+				m.CurrentCaseID = c.ID
+				m.CurrentRepetition = w + 1
+				m.CurrentLanguage = l
 				wa := &Attempt{CaseID: c.ID, Language: l, Repetition: w + 1, State: "queued"}
 				if _, _, e := readCgroup(roots[l], true); e == nil {
 					_ = r.runAttempt(ctx, wa)
+				}
+				if e := r.persist(m); e != nil {
+					return m, e
 				}
 				time.Sleep(500 * time.Millisecond)
 			}

@@ -52,7 +52,7 @@ func serve() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/v1/comparisons", func(w http.ResponseWriter, req *http.Request) {
 		r.mu.Lock()
-		if r.active != nil && r.active.Status == "running" {
+		if r.active != nil && (r.active.Status == "queued" || r.active.Status == "running" || r.active.Status == "cancelling") {
 			r.mu.Unlock()
 			writeError(w, 409, "comparison already active")
 			return
@@ -69,15 +69,12 @@ func serve() {
 		r.mu.Unlock()
 		writeJSON(w, 202, m)
 		go func() {
-			result, err := r.run(ctx, "", 10, 42, 1)
-			r.mu.Lock()
-			defer r.mu.Unlock()
-			if err != nil {
+			if _, err := r.runWith(ctx, m, "", 10, 42, 1); err != nil {
+				r.mu.Lock()
+				defer r.mu.Unlock()
 				m.Status = "failed"
 				m.Error = err.Error()
-				return
 			}
-			*m = *result
 		}()
 	})
 	mux.HandleFunc("GET /api/v1/comparisons", func(w http.ResponseWriter, req *http.Request) {

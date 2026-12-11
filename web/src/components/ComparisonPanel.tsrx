@@ -36,6 +36,7 @@ function MetricSummary(props: { rows: ComparisonAttempt[]; metric: Metric; unit:
 }
 
 export function ComparisonTable(props: { comparison: ComparisonDetail }) @{
+  const inProgress = props.comparison.status === 'queued' || props.comparison.status === 'running';
   const allChecksumsAgree = CASES.every((benchmarkCase) => {
     const checksums = LANGUAGES.map((language) => new Set(validRows(props.comparison.attempts.filter((attempt) => attempt.case_id === benchmarkCase.id && attempt.language === language)).map((attempt) => attempt.checksum)));
     return checksums.every((set) => set.size === 1) && new Set(checksums.map((set) => [...set][0])).size === 1;
@@ -49,8 +50,8 @@ export function ComparisonTable(props: { comparison: ComparisonDetail }) @{
       <span class="font-semibold text-foreground">Rotating order</span>
       <span class="ml-2 text-muted-foreground">Oxl → Rust → Go · Rust → Go → Oxl · Go → Oxl → Rust</span>
     </div>
-    <p class={['rounded-lg border px-4 py-3 text-sm font-semibold', allChecksumsAgree ? 'border-success/40 bg-success/10 text-foreground' : 'border-warning/40 bg-warning/10 text-foreground']} role="status">
-      {allChecksumsAgree ? 'Checksums agree for all cases' : 'Comparison incomplete: checksum parity needs 10 successful matching samples per language and case.'}
+    <p class={['rounded-lg border px-4 py-3 text-sm font-semibold', allChecksumsAgree ? 'border-success/40 bg-success/10 text-foreground' : inProgress ? 'border-border bg-muted/60 text-foreground' : 'border-warning/40 bg-warning/10 text-foreground']} role="status">
+      {allChecksumsAgree ? 'Checksums agree for all cases' : inProgress ? 'Checksum parity is judged once every case has 10 successful matching samples per language. Progress updates every 2 seconds.' : 'Comparison incomplete: checksum parity needs 10 successful matching samples per language and case.'}
     </p>
     <div class="space-y-4">
       @for (const benchmarkCase of CASES; key benchmarkCase.id) {

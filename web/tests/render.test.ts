@@ -107,6 +107,12 @@ test('comparison table snapshot renders an in-flight manifest with zero attempts
   expect(view.container.innerHTML).toMatchSnapshot();
   expect(view.container.textContent).toContain('Comparison running · 0 of 150 attempts');
   expect(view.container.textContent).toContain('0 / 10');
+  expect(view.container.textContent).toContain('Checksum parity is judged once');
+  expect(view.container.textContent).not.toContain('Comparison incomplete');
+});
+
+test('comparison table reports incomplete when a finished manifest misses samples', () => {
+  const view = snapshot(ComparisonTable, { comparison: { ...runningComparison, status: 'completed', current_case_id: null, current_repetition: null, current_language: null } });
   expect(view.container.textContent).toContain('Comparison incomplete');
 });
 
