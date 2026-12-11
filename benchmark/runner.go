@@ -350,7 +350,7 @@ func (r *runner) runWith(ctx context.Context, m *Manifest, caseID string, reps i
 	m.CodeRevision = codeRevision()
 	m.ConfigHash = configHash()
 	m.ServiceURLs = r.urls
-	m.Toolchains = map[Language]string{Oxl: "0.34.1", Rust: "0.1.0", Go: "go-1.26.1"}
+	m.Toolchains = map[Language]string{Oxl: "0.34.1", Rust: "0.1.0", Go: "go-1.27.5"}
 	if m.CreatedAt.IsZero() {
 		m.CreatedAt = time.Now().UTC()
 	}
