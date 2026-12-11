@@ -1,0 +1,64 @@
+package main
+
+// corpus test: the parity workloads must reproduce every checksum in
+// backend/corpus.json — the same file the Rust and Go unit tests consume
+// and that scripts/corpus.sh verify cross-checks against all three built
+// binaries. Run from backend/ with:
+//   oxl test target.oxl target_corpus_test.oxl
+import "std/bytes"
+import "std/encoding/json"
+import "std/os"
+import "std/testing"
+
+fn read_corpus() -> str {
+    [st, se] = os.stat("corpus.json")
+    if se != nil { return "" }
+    [f, e] = os.open("corpus.json")
+    if e != nil { return "" }
+    buf := mkslice(byte, st.size)
+    [n, re] = f.read(buf)
+    f.close()
+    if re != nil || n != st.size { return "" }
+    return bytes.tostr(buf)
+}
+
+fn corpus_run(case_id: str, seed: int, size: int) -> str {
+    if case_id == "integer-chain" {
+        s := mkslice(int, 4)
+        limbs_of(seed, s)
+        return integer_chain(s, size)
+    }
+    if case_id == "allocation-scan" {
+        return allocation_scan(seed % 251, size)
+    }
+    s := mkslice(int, 4)
+    limbs_of(seed, s)
+    return json_roundtrip(s, size)
+}
+
+fn test_corpus_workloads() {
+    text := read_corpus()
+    testing.expect(len(text) > 0, "corpus.json must be readable from backend/")
+    root := json.jparse(text)
+    workloads := json.jget(root, "workloads")
+    testing.expect(workloads != nil && workloads.kind == 5, "workloads array missing")
+    checked := 0
+    m := workloads.child
+    for m != nil {
+        case_node := json.jget(m, "case_id")
+        seed_node := json.jget(m, "seed")
+        size_node := json.jget(m, "size")
+        checksum_node := json.jget(m, "checksum")
+        testing.expect(case_node != nil && seed_node != nil && size_node != nil && checksum_node != nil, "workload vector is incomplete")
+        got := corpus_run(case_node.s, seed_node.i, size_node.i)
+        testing.expect_streq(got, checksum_node.s, "checksum mismatch for " + case_node.s)
+        checked = checked + 1
+        m = m.next
+    }
+    testing.expect(checked > 0, "no workload vectors consumed")
+}
+
+fn main() {
+    test_corpus_workloads()
+    println("target_corpus_test: ok")
+}

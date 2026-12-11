@@ -64,7 +64,7 @@ func serve() {
 			return
 		}
 		ctx, cancel := context.WithCancel(context.Background())
-		m := &Manifest{ID: id, Status: "queued", RequestedRepetitions: 10, TotalAttempts: len(cases) * 30, Cases: cases, CreatedAt: time.Now().UTC(), ServiceURLs: r.urls}
+		m := newQueuedManifest(id, r.urls)
 		r.active, r.cancel = m, cancel
 		r.mu.Unlock()
 		writeJSON(w, 202, m)
@@ -156,6 +156,13 @@ func cancelManifest(r *runner, w http.ResponseWriter, id string) {
 		r.cancel()
 	}
 	writeJSON(w, 200, map[string]string{"status": "cancelling"})
+}
+
+// newQueuedManifest builds the accepted-but-not-started manifest returned by
+// POST /api/v1/comparisons. Slices are non-nil so the JSON contract sends []
+// instead of null; SPA array consumers would otherwise crash on null.
+func newQueuedManifest(id string, urls map[Language]string) *Manifest {
+	return &Manifest{ID: id, Status: "queued", RequestedRepetitions: 10, TotalAttempts: len(cases) * 30, Cases: cases, Attempts: []Attempt{}, ExecutionOrder: []Language{Oxl, Rust, Go, Rust, Go, Oxl, Go, Oxl, Rust}, CreatedAt: time.Now().UTC(), ServiceURLs: urls}
 }
 func validLanguage(lang Language) bool { return lang == Oxl || lang == Rust || lang == Go }
 func serviceURLs() map[Language]string {

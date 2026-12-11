@@ -28,6 +28,16 @@ control API on port 8090.
 GitHub Actions workflow does). `./scripts/compare.sh report` prints a Markdown
 summary (medians, spreads, checksum parity, failures) of the latest comparison.
 
+### Behavior corpus
+
+`backend/corpus.json` is the shared behavior corpus: fixed `(case_id, seed,
+size, checksum)` workload vectors plus invalid-request vectors. The Oxl, Go,
+and Rust unit tests each consume the same file, so behavior drift in any
+language fails its tests immediately. `scripts/corpus.sh verify`
+additionally cross-checks every vector against all three built child
+binaries, including full-uint64 wrap seeds that exercise mod-2^64
+semantics; `scripts/corpus.sh regen` rebuilds the file from the binaries.
+
 The suite also runs on demand in CI: use the `benchmark-comparison` workflow's
 "Run workflow" button (case, repetitions, warmup, seed, and runner are
 inputs). Shared GitHub runners are noisier than a dedicated machine, so treat
@@ -77,7 +87,8 @@ fan-out. Suspended API handlers keep slow AWS calls from blocking the server.
 - `compose.yaml` — Floci (AWS emulator) on `127.0.0.1:4566`, persistent
   state in `.local/floci-data/` (gitignored).
 - `scripts/dev.sh` — build + run everything locally.
-- `scripts/compare.sh` — comparison stack lifecycle (`up|run|status|cancel|down`).
+- `scripts/compare.sh` — comparison stack lifecycle (`up|run|status|cancel|report|down`).
+- `scripts/corpus.sh` — behavior corpus verification/regeneration (`verify|regen`).
 - `backend/target.oxl` — benchmark payload (`compute`, `memory`) whose
   mixed integer chain keeps even small runs measurable, plus the parity
   cases (`integer-chain`, `allocation-scan`, `json-roundtrip`) shared with

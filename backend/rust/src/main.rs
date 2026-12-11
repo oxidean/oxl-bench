@@ -645,6 +645,34 @@ mod tests {
         assert!(workload("json-roundtrip", 42, 1_000_001).is_err());
         assert!(workload("unknown", 42, 1).is_err());
     }
+    #[test]
+    fn corpus_vectors() {
+        let corpus: serde_json::Value =
+            serde_json::from_str(include_str!("../../corpus.json")).expect("parse corpus");
+        for v in corpus["workloads"].as_array().expect("workloads array") {
+            let case_id = v["case_id"].as_str().unwrap();
+            let seed = v["seed"].as_u64().unwrap();
+            let size = v["size"].as_u64().unwrap();
+            let want = v["checksum"].as_str().unwrap();
+            let got = workload(case_id, seed, size)
+                .unwrap_or_else(|error| panic!("{case_id} seed {seed} size {size}: {error}"));
+            assert_eq!(got.to_string(), want, "{case_id} seed {seed} size {size}");
+        }
+        for v in corpus["invalid_requests"].as_array().expect("invalid_requests array") {
+            let request = Request {
+                run_id: "00000000-0000-4000-8000-000000000000".into(),
+                case_id: v["case_id"].as_str().unwrap().into(),
+                seed: v["seed"].as_u64().unwrap(),
+                size: v["size"].as_u64().unwrap(),
+            };
+            assert!(
+                validate(&request).is_err(),
+                "{} ({})",
+                v["case_id"].as_str().unwrap(),
+                v["reason"].as_str().unwrap()
+            );
+        }
+    }
 }
 
 #[tokio::main]

@@ -7,6 +7,8 @@ import type { BenchmarkRun } from '../src/api';
 import { KpiCards } from '../src/components/KpiCards.tsrx';
 import { RunDetail } from '../src/components/RunDetail.tsrx';
 import { StatusBadge } from '../src/components/StatusBadge.tsrx';
+import { ComparisonTable } from '../src/components/ComparisonPanel.tsrx';
+import type { ComparisonDetail } from '../src/api';
 import { TrendChart } from '../src/components/TrendChart.tsrx';
 import { ScatterChart } from '../src/components/ScatterChart.tsrx';
 import { summarize } from '../src/lib/stats';
@@ -80,6 +82,32 @@ test('status badge snapshot covers all user-visible status labels', () => {
     expect(view.container.textContent).toContain(label);
     view.unmount();
   }
+});
+
+const runningComparison: ComparisonDetail = {
+  id: 'c1',
+  status: 'running',
+  requested_repetitions: 10,
+  total_attempts: 150,
+  completed_attempts: 0,
+  current_case_id: 'integer-chain',
+  current_repetition: 1,
+  current_language: 'oxl',
+  execution_order: ['oxl', 'rust', 'go', 'rust', 'go', 'oxl', 'go', 'oxl', 'rust'],
+  cases: [{ id: 'integer-chain', label: 'Integer chain', default_size: 10_000_000, max_size: 100_000_000 }],
+  attempts: [],
+  created_at: '2026-12-11T00:00:00Z',
+  finished_at: null,
+  error: null,
+  results: [],
+};
+
+test('comparison table snapshot renders an in-flight manifest with zero attempts', () => {
+  const view = snapshot(ComparisonTable, { comparison: runningComparison });
+  expect(view.container.innerHTML).toMatchSnapshot();
+  expect(view.container.textContent).toContain('Comparison running · 0 of 150 attempts');
+  expect(view.container.textContent).toContain('0 / 10');
+  expect(view.container.textContent).toContain('Comparison incomplete');
 });
 
 test('status badge renders every user-visible status label', () => {

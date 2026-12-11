@@ -42,8 +42,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export async function listRuns(): Promise<BenchmarkRun[]> {
-  const response = await request<{ runs: BenchmarkRun[] }>('/api/runs');
-  return response.runs;
+  const response = await request<{ runs: BenchmarkRun[] | null }>('/api/runs');
+  return list(response.runs);
 }
 
 export function createRun(profile: BenchmarkProfile, iterations: number): Promise<BenchmarkRun> {
@@ -60,6 +60,20 @@ export type ComparisonLanguage = 'oxl' | 'rust' | 'go';
 export type ComparisonCaseId = 'integer-chain' | 'allocation-scan' | 'json-roundtrip' | 'http-concurrency' | 'queue-storage-e2e';
 export type ComparisonState = 'queued' | 'running' | 'completed' | 'cancelled' | 'failed';
 export type ComparisonAttemptState = 'completed' | 'checksum_mismatch' | 'infrastructure_failed';
+
+// list coerces Go nil-slice JSON (`null`) into an empty array; the Go
+// backends marshal absent slices as null, which crashes array consumers.
+function list<T>(value: T[] | null | undefined): T[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function normalizeProgress(progress: ComparisonProgress): ComparisonProgress {
+  return { ...progress, execution_order: list(progress.execution_order), cases: list(progress.cases), attempts: list(progress.attempts) };
+}
+
+function normalizeDetail(detail: ComparisonDetail): ComparisonDetail {
+  return { ...normalizeProgress(detail), results: list(detail.results) };
+}
 
 export interface ComparisonAttempt {
   run_id: string;
@@ -148,11 +162,12 @@ export interface ComparisonDetail extends ComparisonProgress {
 }
 
 export async function startComparison(): Promise<ComparisonProgress> {
-  return request<ComparisonProgress>('/api/v1/comparisons', { method: 'POST', body: '{}' });
+  const started = await request<ComparisonProgress>('/api/v1/comparisons', { method: 'POST', body: '{}' });
+  return normalizeProgress(started);
 }
 
 export function getComparison(id: string): Promise<ComparisonDetail> {
-  return request<ComparisonDetail>(`/api/v1/comparisons/${encodeURIComponent(id)}`);
+  return request<ComparisonDetail>(`/api/v1/comparisons/${encodeURIComponent(id)}`).then(normalizeDetail);
 }
 
 export async function cancelComparison(id: string): Promise<void> {

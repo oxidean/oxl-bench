@@ -35,7 +35,7 @@ function MetricSummary(props: { rows: ComparisonAttempt[]; metric: Metric; unit:
   return <span class="font-mono text-xs tabular-nums text-foreground">{middle === null ? '—' : `${format(middle, props.unit)} · ${format(Math.min(...values), props.unit)}–${format(Math.max(...values), props.unit)}`}</span>;
 }
 
-function ComparisonTable(props: { comparison: ComparisonDetail }) @{
+export function ComparisonTable(props: { comparison: ComparisonDetail }) @{
   const allChecksumsAgree = CASES.every((benchmarkCase) => {
     const checksums = LANGUAGES.map((language) => new Set(validRows(props.comparison.attempts.filter((attempt) => attempt.case_id === benchmarkCase.id && attempt.language === language)).map((attempt) => attempt.checksum)));
     return checksums.every((set) => set.size === 1) && new Set(checksums.map((set) => [...set][0])).size === 1;
@@ -182,7 +182,7 @@ export function ComparisonPanel() @{
           <h2 class="font-display text-xl font-semibold tracking-tight text-foreground">Full-stack comparison</h2>
           <p class="mt-1.5 max-w-3xl text-sm leading-relaxed text-muted-foreground">Run the same CPU, allocation, JSON, concurrent HTTP, and SNS → SQS → DynamoDB cases in isolated Oxl, Rust, and Go containers. Each case runs 10 times in rotated backend order.</p>
         </div>
-        <span class="rounded-lg border border-border bg-background/60 px-3 py-2 font-mono text-xs text-foreground">1 vCPU · 1 GiB · 128 PIDs</span>
+        <span class="rounded-lg border border-border bg-background/60 px-3 py-2 font-mono text-xs text-foreground">1 vCPU · 2 GiB · 128 PIDs</span>
       </div>
       <div class="mt-5 flex flex-wrap gap-3">
         <button type="button" class="inline-flex min-h-11 items-center justify-center rounded-lg bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50" disabled={loading || active} aria-busy={loading} onClick={() => void begin()}>{loading ? 'Starting comparison…' : 'Run 10-round comparison'}</button>

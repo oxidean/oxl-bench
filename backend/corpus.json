@@ -1,0 +1,32 @@
+{
+  "comment": "Shared behavior corpus for the Oxl, Rust, and Go comparison backends. Every workload vector is cross-verified against all three child binaries (scripts/corpus.sh verify re-checks it; regen rewrites it). Seeds stay within signed int64 so the Oxl unit test can consume the same file; full-uint64 wrap vectors are verified by scripts/corpus.sh verify. invalid_requests are rejected by each service request validator with HTTP 400.",
+  "workloads": [
+
+    {"case_id":"integer-chain","seed":42,"size":1,"checksum":"10481999410520546993"},
+    {"case_id":"integer-chain","seed":42,"size":2,"checksum":"4159066171780167020"},
+    {"case_id":"integer-chain","seed":42,"size":17,"checksum":"14542152906443789121"},
+    {"case_id":"integer-chain","seed":42,"size":1000,"checksum":"3780446852550674546"},
+    {"case_id":"integer-chain","seed":7,"size":9999,"checksum":"18434772223070842856"},
+    {"case_id":"integer-chain","seed":4294967296,"size":50,"checksum":"7005403878896099746"},
+    {"case_id":"integer-chain","seed":9223372036854775807,"size":100,"checksum":"17387391837456320003"},
+    {"case_id":"allocation-scan","seed":42,"size":1,"checksum":"42"},
+    {"case_id":"allocation-scan","seed":42,"size":17,"checksum":"1918"},
+    {"case_id":"allocation-scan","seed":42,"size":1000,"checksum":"124889"},
+    {"case_id":"allocation-scan","seed":7,"size":65536,"checksum":"8191824"},
+    {"case_id":"allocation-scan","seed":9223372036854775807,"size":1000,"checksum":"125174"},
+    {"case_id":"json-roundtrip","seed":42,"size":1,"checksum":"42"},
+    {"case_id":"json-roundtrip","seed":42,"size":2,"checksum":"1490"},
+    {"case_id":"json-roundtrip","seed":42,"size":17,"checksum":"11319831441231537082"},
+    {"case_id":"json-roundtrip","seed":7,"size":1000,"checksum":"10546254863865505920"},
+    {"case_id":"json-roundtrip","seed":9223372036854775807,"size":100,"checksum":"4531735309877846704"}
+  ],
+  "invalid_requests": [
+    {"case_id": "integer-chain", "seed": 42, "size": 0, "reason": "size below minimum"},
+    {"case_id": "integer-chain", "seed": 42, "size": 100000001, "reason": "size above maximum"},
+    {"case_id": "allocation-scan", "seed": 42, "size": 0, "reason": "size below minimum"},
+    {"case_id": "allocation-scan", "seed": 42, "size": 268435457, "reason": "size above maximum"},
+    {"case_id": "json-roundtrip", "seed": 42, "size": 0, "reason": "size below minimum"},
+    {"case_id": "json-roundtrip", "seed": 42, "size": 1000001, "reason": "size above maximum"},
+    {"case_id": "unknown-case", "seed": 42, "size": 10, "reason": "unknown case id"}
+  ]
+}

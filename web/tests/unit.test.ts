@@ -1,5 +1,6 @@
 import { test, expect } from 'bun:test';
 import type { BenchmarkRun } from '../src/api';
+import { getComparison } from '../src/api';
 import { summarize, throughputTrend, scatterPoints, profileBreakdown } from '../src/lib/stats';
 import { formatDuration, formatMb, formatRate, pipelineStages } from '../src/lib/format';
 
@@ -27,6 +28,20 @@ test('summary counts completed workloads with unavailable timing resolution', ()
   expect(summarize([lowResolution]).timingUnavailable).toBe(1);
 });
 
+test('comparison client normalizes Go nil slices to arrays', async () => {
+  const original = globalThis.fetch;
+  const payload = { id: 'c1', status: 'running', requested_repetitions: 10, total_attempts: 150, completed_attempts: 0, current_case_id: null, current_repetition: null, current_language: null, execution_order: null, cases: null, attempts: null, created_at: '2026-12-11T00:00:00Z', finished_at: null, error: null, results: null };
+  globalThis.fetch = (async () => new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  try {
+    const detail = await getComparison('c1');
+    expect(detail.attempts).toEqual([]);
+    expect(detail.cases).toEqual([]);
+    expect(detail.execution_order).toEqual([]);
+    expect(detail.results).toEqual([]);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
 test('timing diagnostics count reconciler and slow fan-out dispatches', () => {
   const fast = sample();
   const slow = sample({ id: 'r2', pipeline: { created_at: 0, dispatched_at: 100, started_at: 3_200, finished_at: 0 } });

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,6 +74,17 @@ func TestEnvFileKeys(t *testing.T) {
 	}
 	if _, ok := got["COMPARISON_CGROUP_ROOT_RUST"]; ok {
 		t.Fatal("unexpected rust root")
+	}
+}
+func TestQueuedManifestMarshalsEmptyArrays(t *testing.T) {
+	b, err := json.Marshal(newQueuedManifest("test-id", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"attempts":[]`, `"execution_order":[`, `"cases":[{`} {
+		if !strings.Contains(string(b), want) {
+			t.Fatalf("queued manifest JSON missing %s:\n%s", want, b)
+		}
 	}
 }
 func TestReportRendersParityAndFailures(t *testing.T) {
