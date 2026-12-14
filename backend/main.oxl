@@ -56,7 +56,7 @@ fn comp_language() -> str { return "oxl" }
 fn comp_version() -> str {
     v := os.getenv("BENCHMARK_VERSION")
     if len(v) > 0 { return v }
-    return "0.34.1"
+    return "0.36.1"
 }
 
 fn comp_max_size(case_id: str) -> int {
@@ -472,15 +472,16 @@ fn worker_pid_path() -> str {
     return "/tmp/worker.pid"
 }
 
-// worker_live reports whether the supervised worker is up: the
-// entrypoint records the worker pid in the pid file and the worker
-// writes the ready marker after initialization; on Linux a live pid
-// always has /proc/<pid>.
+// worker_live reports whether the supervised worker is up. The worker
+// rewrites the ready marker every loop pass, so liveness is marker
+// freshness (stale after 30 s) — portable across Linux (/proc) and
+// macOS (no /proc): a dead worker stops touching the marker and the
+// probe flips within one freshness window. The pid file stays for the
+// entrypoint's kill -0 checks.
 fn worker_live() -> bool {
-    if !os.exists(worker_ready_path()) { return false }
-    pid_txt := os.readfile_(worker_pid_path())
-    if len(pid_txt) == 0 { return false }
-    return os.exists("/proc/" + strings.trim(pid_txt))
+    [st, se] = os.stat(worker_ready_path())
+    if se != nil { return false }
+    return now_ms()*1000000 - st.mtime_ns < 30000000000
 }
 
 fn stale_running_error() -> str { return "worker restarted while attempt was running" }
@@ -1256,6 +1257,9 @@ fn worker_loop() {
             }
         }
         usleep(500000)
+        // refresh the ready marker so worker_live's freshness probe
+        // sees this pass (portable liveness: no /proc needed)
+        os.writefile_(worker_ready_path(), "ready")
     }
 }
 
