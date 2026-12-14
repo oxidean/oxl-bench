@@ -39,7 +39,7 @@ case "$command" in
     write_roots_env
     ;;
   run)
-    case_id=""; repetitions=10; warmup=1; seed=42
+    case_id=""; repetitions=10; warmup=1; seed=42; run_args=""
     while [ "$#" -gt 0 ]; do
       case "$1" in
         --case) [ "$#" -ge 2 ] || usage; case "$2" in integer-chain|allocation-scan|json-roundtrip|http-concurrency|queue-storage-e2e) case_id=$2 ;; *) usage ;; esac; shift 2 ;;

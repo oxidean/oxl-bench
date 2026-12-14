@@ -2,11 +2,11 @@ ARG TARGETARCH=arm64
 FROM debian:bookworm-slim AS oxl-toolchain
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gzip tar libsqlite3-0 libsqlite3-dev build-essential && rm -rf /var/lib/apt/lists/*
 RUN case "${TARGETARCH:-arm64}" in \
-      amd64) tool=linux-x86_64; sha=25e8bc90c43839934686509197122df87acf6b0a1fc99b04cc8fd9187da3dcfc ;; \
-      arm64) tool=linux-arm64; sha=71da4f4d58366bd0a138fd101fd45afc6077c42cee9f0f36f27e618d33a89fd5 ;; \
+      amd64) tool=linux-x86_64; sha=7386040e9bc01a9abb10903d57709bbee429fc5029355c5a5cd9116fed73eb50 ;; \
+      arm64) tool=linux-arm64; sha=6df397c6d8e8087c06a5c7ad0a468d900effa2f6e03c910f42c3615eb4c028a3 ;; \
       *) echo "unsupported TARGETARCH $TARGETARCH" >&2 && exit 1 ;; \
     esac \
- && curl -fsSL "https://github.com/oxidean/oxl/releases/download/v0.34.1/oxl-toolchain-$tool.tar.gz" -o /tmp/oxl.tar.gz \
+ && curl -fsSL "https://github.com/oxidean/oxl/releases/download/v0.36.1/oxl-toolchain-$tool.tar.gz" -o /tmp/oxl.tar.gz \
  && mkdir -p /opt/oxl && tar -xzf /tmp/oxl.tar.gz -C /opt/oxl --strip-components=1
 WORKDIR /src
 COPY oxl.mod ./oxl.mod

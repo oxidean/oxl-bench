@@ -13,10 +13,24 @@ PID_FILE="${WORKER_PID_FILE:-/tmp/worker.pid}"
 WORKER_LOG="${WORKER_LOG:-/tmp/worker.log}"
 
 rm -f "$READY_FILE" "$PID_FILE"
+start_worker() {
+  rm -f "$READY_FILE" "$PID_FILE"
+  /bench-oxl worker >"$WORKER_LOG" 2>&1 &
+  worker_pid=$!
+  echo "$worker_pid" > "$PID_FILE"
+  for _ in $(seq 1 120); do
+    if ! kill -0 "$worker_pid" 2>/dev/null; then return 1; fi
+    [ -f "$READY_FILE" ] && return 0
+    sleep 0.5
+  done
+  return 1
+}
 
-/bench-oxl worker >"$WORKER_LOG" 2>&1 &
-worker_pid=$!
-echo "$worker_pid" > "$PID_FILE"
+start_worker || {
+  echo "entrypoint: worker exited during startup; log:" >&2
+  cat "$WORKER_LOG" >&2 || true
+  fail
+}
 
 api_pid=""
 fail() {
@@ -28,21 +42,6 @@ fail() {
   exit 1
 }
 
-# wait for the worker's ready marker (DDB/table/queue initialization)
-for _ in $(seq 1 120); do
-  if ! kill -0 "$worker_pid" 2>/dev/null; then
-    echo "entrypoint: worker exited during startup; log:" >&2
-    cat "$WORKER_LOG" >&2 || true
-    fail
-  fi
-  [ -f "$READY_FILE" ] && break
-  sleep 0.5
-done
-if [ ! -f "$READY_FILE" ]; then
-  echo "entrypoint: worker not ready after 60s; log:" >&2
-  cat "$WORKER_LOG" >&2 || true
-  fail
-fi
 
 /bench-oxl &
 api_pid=$!
@@ -50,10 +49,20 @@ api_pid=$!
 # relay SIGTERM/SIGINT to both children, then exit
 trap 'kill -TERM "$worker_pid" "$api_pid" 2>/dev/null; wait; exit 0' TERM INT
 
-# mirror the first child death
+# mirror child death — but a worker that exits 0 recycled itself (pass
+# budget): restart it in place, keeping the container, API, and cgroup
+# identity intact so the runner's cpu.stat/memory counters stay
+# monotonic. Any non-zero worker exit still tears the pair down.
 while :; do
   if ! kill -0 "$worker_pid" 2>/dev/null; then
-    echo "entrypoint: worker exited" >&2
+    wait "$worker_pid" 2>/dev/null
+    worker_status=$?
+    if [ "$worker_status" -eq 0 ]; then
+      echo "entrypoint: worker recycled cleanly; restarting in place" >&2
+      start_worker || fail
+      continue
+    fi
+    echo "entrypoint: worker exited (status $worker_status)" >&2
     tail -n 50 "$WORKER_LOG" >&2 || true
     fail
   fi

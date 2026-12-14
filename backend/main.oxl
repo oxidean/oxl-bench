@@ -439,6 +439,7 @@ fn comp_reconcile(w: ref AwsClients) {
             if len(id) > 0 { comp_process(w, id) }
             i = i + 1
         }
+        if !page.has_more { break }
         start.pairs = page.last_key.pairs
     }
 }
@@ -1207,11 +1208,31 @@ fn worker_loop() {
     if qe2 != nil { println("worker: queue url failed"); exit(1) }
     w.queue_url = qurl
     println("worker: consuming " + w.queue_url)
+    // pass budget: the v0.36.1 runtime retains a few MB of
+    // cross-call allocations per pass (signing + JSON/DDB traffic) in
+    // a long-lived scope, so an immortal loop OOMs at the 2 GiB
+    // cgroup ceiling within hours. The worker therefore exits
+    // cleanly at a pass boundary — never mid-attempt — and the PID-1
+    // supervisor restarts it with a fresh heap. Queued rows stay
+    // queued across the restart; running rows are impossible at a
+    // pass boundary because attempt execution is synchronous.
+    max_passes := 100
+    mv := os.getenv("WORKER_MAX_PASSES")
+    if len(mv) > 0 {
+        mp := atoi(mv)
+        if mp > 0 { max_passes = mp }
+    }
     // readiness comes last: the marker tells the supervisor and the
     // health probe the worker is consuming
     if os.writefile_(worker_ready_path(), "ready") < 0 { println("worker: ready marker failed"); exit(1) }
+    pass := 0
     for true {
-        // publish runs the API inserted, then dispatch via SNS → SQS
+        pass = pass + 1
+        if pass > max_passes {
+            println("worker: pass budget " + itoa(max_passes) + " reached; recycling")
+            exit(0)
+        }
+        println("worker: pass=" + itoa(pass))
         send_pending(w)
         // reconciliation runs EVERY pass: Floci's SNS→SQS fan-out silently
         // drops messages, and process_run re-checks state, so a duplicate
