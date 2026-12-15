@@ -1,6 +1,6 @@
 schema_version: 1
 project:
-    name: fullstack-bench
+    name: oxl-bench
     test_command: ""
 workflow:
     default_profile: normal

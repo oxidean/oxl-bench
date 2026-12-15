@@ -13,7 +13,7 @@ case "${1:-dev}" in
     fi
     oxl build backend/target.oxl -o bin/bench-target
     oxl build backend/main.oxl -o bin/bench-api
-    ./bin/bench-api worker >data/worker.log 2>&1 &
+    ./scripts/dev-worker.sh >data/worker-supervisor.log 2>&1 &
     WORKER_PID=$!
     ./bin/bench-api >data/api.log 2>&1 &
     API_PID=$!

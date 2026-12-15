@@ -378,7 +378,7 @@ async fn health(State(app): State<App>) -> impl IntoResponse {
     (
         status,
         Json(serde_json::json!({
-            "status": if worker_ready { "ready" } else { "not_ready" }, "service": "fullstack-bench",
+            "status": if worker_ready { "ready" } else { "not_ready" }, "service": "oxl-bench",
             "language": app.language, "build_version": app.version,
             "worker_ready": worker_ready
         })),

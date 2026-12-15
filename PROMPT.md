@@ -1,11 +1,11 @@
-# PROMPT.md — session state for fullstack-bench
+# PROMPT.md — session state for oxl-bench
 
 ## What this project is
 
-Fullstack benchmark observatory: **oxl** backend + **Octane** (not React) SPA via Vite.
+Oxl benchmark observatory: **oxl** backend + **Octane** (not React) SPA via Vite.
 Runs Oxl workloads in isolated processes, measures them, dispatches through Floci's
-AWS emulation (SNS → SQS → DynamoDB). Repo: `github.com/oxidean/oxl-fullstack-bench`
-(`main` = empty default branch, `init` = current state). Local oxl toolchain build:
+AWS emulation (SNS → SQS → DynamoDB). Repo: `github.com/oxidean/oxl-bench`
+(`main` is the default branch; rollout history is in Git). Local oxl toolchain build:
 `/private/tmp/oxl` (upstream main). Local oxl binary: `/private/tmp/oxl/target/oxl`.
 
 ## Migration state: SQLite → DynamoDB via Floci (COMPLETE)

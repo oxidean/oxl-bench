@@ -1,4 +1,8 @@
-# fullstack-bench
+# oxl-bench
+
+This repository is [`oxidean/oxl-bench`](https://github.com/oxidean/oxl-bench).
+
+Performance tracking and the latest cross-language baseline: [oxidean/oxl#388](https://github.com/oxidean/oxl/issues/388).
 
 Oxl backend benchmark observatory. The Oxl API accepts benchmark runs,
 dispatches them through Floci's SNS → SQS, and an Oxl worker executes each

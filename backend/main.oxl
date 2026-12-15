@@ -1,6 +1,6 @@
 package main
 
-// fullstack-bench backend — HTTP API + benchmark worker.
+// oxl-bench backend — HTTP API + benchmark worker.
 //
 // Runs persist in DynamoDB (Floci): the bench-runs table keys on id, with
 // two GSIs — list-index (gsi1pk="runs", created_at) serves newest-first
@@ -530,7 +530,7 @@ fn comp_health_json() -> str {
     status := "ready"
     if !worker_live() { status = "not_ready" }
     json.jadd(r, "status", json.jstr(status))
-    json.jadd(r, "service", json.jstr("fullstack-bench"))
+    json.jadd(r, "service", json.jstr("oxl-bench"))
     json.jadd(r, "language", json.jstr(comp_language()))
     json.jadd(r, "build_version", json.jstr(comp_version()))
     json.jadd(r, "worker_ready", json.jbool(worker_live()))

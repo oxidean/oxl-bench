@@ -220,7 +220,7 @@ func (s *server) routes() http.Handler {
 		if !ready {
 			status = 503
 		}
-		writeJSON(w, status, map[string]any{"status": map[bool]string{true: "ready", false: "not_ready"}[ready], "service": "fullstack-bench", "language": s.language, "build_version": s.version, "worker_ready": ready})
+		writeJSON(w, status, map[string]any{"status": map[bool]string{true: "ready", false: "not_ready"}[ready], "service": "oxl-bench", "language": s.language, "build_version": s.version, "worker_ready": ready})
 	})
 	m.HandleFunc("POST /api/v1/benchmarks", s.create)
 	m.HandleFunc("GET /api/v1/benchmarks", s.list)
