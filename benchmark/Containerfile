@@ -1,5 +1,8 @@
-ARG TARGETARCH=arm64
 FROM golang:1.27.5-bookworm AS build
+# In-stage declaration: global ARGs aren't visible after FROM, and the
+# old global default left GOARCH empty (worked only by go's host-arch
+# fallback). Exposes the automatic platform value instead.
+ARG TARGETARCH
 WORKDIR /src
 COPY go.mod ./
 COPY *.go ./
