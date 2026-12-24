@@ -1,10 +1,14 @@
 name: benchmark-comparison
 
-# Manual three-language backend comparison (Oxl vs Rust vs Go).
+# Manual + weekly three-language backend comparison (Oxl vs Rust vs Go).
 # Runs the identical-container suite on a Linux runner with cgroup v2,
 # which gives true per-container cpu.stat/memory.peak attribution that
 # macOS podman-machine sampling cannot provide.
 on:
+  # Recurring correctness-gated performance signal (oxidean/oxl#388):
+  # full suite, protocol defaults, Mondays 07:23 UTC.
+  schedule:
+    - cron: "23 7 * * 1"
   workflow_dispatch:
     inputs:
       case:
@@ -38,10 +42,15 @@ permissions:
 
 jobs:
   comparison:
-    runs-on: ${{ inputs.runs_on }}
+    # inputs.* is empty on schedule events — fall back to the dispatch defaults.
+    runs-on: ${{ inputs.runs_on || 'ubuntu-latest' }}
     timeout-minutes: 240
     env:
       CONTAINER_ENGINE: docker
+      BENCH_CASE: ${{ inputs.case || '' }}
+      BENCH_REPETITIONS: ${{ inputs.repetitions || '10' }}
+      BENCH_WARMUP: ${{ inputs.warmup || '1' }}
+      BENCH_SEED: ${{ inputs.seed || '42' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -51,8 +60,8 @@ jobs:
       - name: Run comparison
         run: |
           ARGS=()
-          if [ -n "${{ inputs.case }}" ]; then ARGS+=(--case "${{ inputs.case }}"); fi
-          ./scripts/compare.sh run "${ARGS[@]}" --repetitions "${{ inputs.repetitions }}" --warmup "${{ inputs.warmup }}" --seed "${{ inputs.seed }}"
+          if [ -n "$BENCH_CASE" ]; then ARGS+=(--case "$BENCH_CASE"); fi
+          ./scripts/compare.sh run "${ARGS[@]}" --repetitions "$BENCH_REPETITIONS" --warmup "$BENCH_WARMUP" --seed "$BENCH_SEED"
 
       - name: Write job summary
         if: always()

@@ -1,5 +1,13 @@
-ARG TARGETARCH=arm64
-FROM debian:bookworm-slim AS oxl-toolchain
+# trixie (glibc 2.41): the published linux-x86_64 toolchain requires
+# GLIBC_2.38; bookworm's 2.36 can't run it. The final stage stays on
+# bookworm — the emitted bench binaries only reference old-versioned
+# libc symbols, matching the go/rust backends' runtime image.
+FROM debian:trixie-slim AS oxl-toolchain
+# Automatic platform arg: exposes the build target's arch (amd64 on
+# x86_64 runners) — the previous global `ARG TARGETARCH=arm64` was out
+# of stage scope, so ${TARGETARCH:-arm64} always fell back to arm64 and
+# CI pulled the arm64 toolchain into an amd64 container (exec format).
+ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gzip tar libsqlite3-0 libsqlite3-dev build-essential && rm -rf /var/lib/apt/lists/*
 RUN case "${TARGETARCH:-arm64}" in \
       amd64) tool=linux-x86_64; sha=7386040e9bc01a9abb10903d57709bbee429fc5029355c5a5cd9116fed73eb50 ;; \
